@@ -148,11 +148,8 @@ interface Renderer {
 	readonly header: InlineContext;
 	/** The table whose last row is still being written, and its open cell. */
 	readonly growing?: { readonly table: Tokens.Table; readonly cell: number };
-	/**
-	 * The fenced code block a streaming part consists of, and how many of its rows are final once
-	 * drawn ({@link streamingFence}): `renderCode` records the count as it draws them.
-	 */
-	readonly fence?: { readonly token: Tokens.Code; head: number };
+	/** The leading open paragraph or fence, and how many of its rows are final once drawn. */
+	readonly partial?: { readonly token: Tokens.Paragraph | Tokens.Code; head: number };
 	/** The full row width literal code rows wrap at. */
 	readonly fullWidth: number;
 }
@@ -202,8 +199,15 @@ function renderBlocks(r: Renderer, tokens: readonly Token[], width: number, ctx:
 
 function renderBlock(r: Renderer, token: Token, width: number, ctx: InlineContext): Row[] {
 	switch (token.type) {
-		case "paragraph":
-			return wrap(renderInline(r.inline, (token as Tokens.Paragraph).tokens, ctx), width);
+		case "paragraph": {
+			const paragraph = token as Tokens.Paragraph;
+			const text = renderInline(r.inline, paragraph.tokens, ctx);
+			const rows = wrap(text, width);
+			if (r.partial?.token === token) {
+				r.partial.head = paragraphHead(paragraph, text, width, rows.length, r.options);
+			}
+			return rows;
+		}
 		case "text": {
 			const text = token as Tokens.Text;
 			const inline = text.tokens ? renderInline(r.inline, text.tokens, ctx) : ctx.text(text.text);
@@ -888,6 +892,9 @@ function renderCode(r: Renderer, token: Tokens.Code, width: number): Row[] {
 		if (art) return art.map(row => (visibleWidth(row) > width ? truncate(row, width, "") : row));
 	}
 	const code = token.text;
+	// The lexer strips one body newline and only a matching closer. An apparent closer that
+	// is too short, of the other kind or followed by text is still part of `code`.
+	const terminated = lang !== undefined && token.raw[token.raw.indexOf("\n") + 1 + code.length] === "\n";
 	const diff = isDiffLanguage(lang) ? diffSections(code, token.lang) : undefined;
 	let lines: string[];
 	/** Line index → the path of the file section that starts there (sections after the first). */
@@ -898,9 +905,12 @@ function renderCode(r: Renderer, token: Tokens.Code, width: number): Row[] {
 			if (index > 0) (sectionStarts ??= new Map()).set(lines.length, section.path ?? "diff");
 			for (const line of section.lines) lines.push(diffLine(r.styles, line));
 		}
+	} else if (lang !== undefined && supportsLanguage(lang)) {
+		// Highlight the final line in the same state as when the next line arrives.
+		lines = highlightCode(terminated ? `${code}\n` : code, lang, options.theme);
+		if (terminated) lines.pop();
 	} else {
-		lines =
-			lang !== undefined && supportsLanguage(lang) ? highlightCode(code, lang, options.theme) : code.split("\n");
+		lines = code.split("\n");
 	}
 	// A diff's frame names the file it changes.
 	const label = diff ? (diff[0]?.path ?? "diff") : lang;
@@ -918,17 +928,16 @@ function renderCode(r: Renderer, token: Tokens.Code, width: number): Row[] {
 	const out: Row[] = border(
 		framed ? frameBar(options.theme, barWidth, label) : `\`\`\`${lang ?? ""}${named ? ` ${named}` : ""}`,
 	);
-	const fence = r.fence?.token === token ? r.fence : undefined;
+	const fence = r.partial?.token === token ? r.partial : undefined;
 	const mayHaveUrl = options.hyperlinks === true && code.includes("://");
 	for (let i = 0; i < lines.length; i++) {
 		const section = sectionStarts?.get(i);
 		if (section !== undefined && framed) out.push(...border(frameBar(options.theme, barWidth, section)));
-		// Every line another line follows is final; the last one can still grow or become the closing fence.
-		if (fence && i === lines.length - 1) fence.head = out.length;
 		const line = mayHaveUrl ? linkUrls(lines[i]!) : lines[i]!;
 		if (indent > 0) out.push(...wrap(spaces(indent) + line, width));
 		else if (line === "") out.push({ literal: "" });
 		else for (const literal of wrap(line, r.fullWidth)) out.push({ literal });
+		if (fence && i === lines.length - (terminated ? 1 : 2)) fence.head = out.length;
 	}
 	out.push(...border(framed ? frameBar(options.theme, barWidth) : "```"));
 	return out;
@@ -968,14 +977,13 @@ function opensFence(token: Token | undefined): token is Tokens.Code {
 
 /**
  * The fenced code block that makes up a streaming part on its own, when its
- * finished rows are final: the opening fence and every code line another
- * line already follows. The highlighter reads each line in the state the
- * lines before it leave, and each line wraps on its own. Fences whose
- * finished form draws differently stay out: ```` ```mermaid ```` drawn as a
- * diagram, and ```` ```svg ```` (figure Markdown draws a closed one as a
- * picture).
+ * finished rows are final: the opening fence and every newline-ended body
+ * line. The highlighter reads each line in the state the lines before it
+ * leave, and each line wraps on its own. Fences whose finished form draws
+ * differently stay out: ```` ```mermaid ```` drawn as a diagram, and
+ * ```` ```svg ```` (figure Markdown draws a closed one as a picture).
  */
-function streamingFence(tokens: readonly Token[], options: MarkdownOptions): Renderer["fence"] {
+function streamingFence(tokens: readonly Token[], options: MarkdownOptions): Renderer["partial"] {
 	let fence: Token | undefined;
 	for (const token of tokens) {
 		if (isBlank(token)) continue;
@@ -1121,11 +1129,17 @@ function lastLeaf(tokens: readonly Token[]): Token | undefined {
 }
 
 /** The renderer of top-level `tokens` (a whole document, or a part of one) under `options`. */
-function createRenderer(tokens: readonly Token[], fullWidth: number, options: MarkdownOptions): Renderer {
+function createRenderer(
+	tokens: readonly Token[],
+	fullWidth: number,
+	options: MarkdownOptions,
+	open: boolean,
+): Renderer {
 	const colorful = options.colorful ?? true;
 	const styles = markdownStyles(options.theme, colorful);
 	const prose = proseContext(options.theme, options.textStyle);
 	const latex: LatexOptions = { trueColor: options.theme.depth === "truecolor", italics: options.theme.italics };
+	const first = open ? tokens.find(token => !isBlank(token)) : undefined;
 	return {
 		options,
 		styles,
@@ -1150,7 +1164,12 @@ function createRenderer(tokens: readonly Token[], fullWidth: number, options: Ma
 					)
 				: prose,
 		growing: options.stream ? growingTable(tokens) : undefined,
-		fence: options.stream ? streamingFence(tokens, options) : undefined,
+		partial:
+			first?.type === "paragraph" && !options.marks
+				? { token: first as Tokens.Paragraph, head: 0 }
+				: first?.type === "code"
+					? streamingFence(tokens, options)
+					: undefined,
 		fullWidth,
 	};
 }
@@ -1187,7 +1206,7 @@ function renderPart(
 	open: boolean,
 	stable?: { rows: number },
 ): string[] {
-	const r = createRenderer(tokens, width, options);
+	const r = createRenderer(tokens, width, options, open);
 	const paddingX = options.paddingX ?? 0;
 	const contentWidth = Math.max(1, inner);
 	// The table still being written is part of the last block: its rows are not the source's alone.
@@ -1205,7 +1224,11 @@ function renderPart(
 		// A reference definition draws nothing but still ends the block before it with a blank row.
 		let rows: readonly string[];
 		if (token.type === "def") rows = [];
-		else if ((typeof key === "object" ? key[i] : key) === undefined || i === uncachedAt) {
+		else if (
+			(typeof key === "object" ? key[i] : key) === undefined ||
+			i === uncachedAt ||
+			token === r.partial?.token
+		) {
 			rows = renderTopBlock(r, token, contentWidth, width, paddingX);
 		} else {
 			const blockKey = `${typeof key === "object" ? key[i] : key}\0${token.raw}`;
@@ -1223,7 +1246,7 @@ function renderPart(
 		for (const row of rows) out.push(row);
 		previous = token;
 	}
-	if (stable) stable.rows = r.fence?.head ?? 0;
+	if (stable) stable.rows = r.partial?.head ?? 0;
 	return out;
 }
 
@@ -1294,13 +1317,13 @@ function settledCount(tokens: readonly Token[], source: string): number {
 		const separated =
 			settled < cut ||
 			SELF_TERMINATING[before.type] === true ||
-			isClosedFence(before) ||
+			// An unclosed fence would have consumed the rest of the document.
+			(before.type === "code" && (before as Tokens.Code).codeBlockStyle !== "indented") ||
 			(isDirective(before) && before.closed) ||
 			(before.type === "paragraph" && (opensFence(tokens[settled]) || opensDirective(tokens[settled])));
-		if (!separated) return 0;
 		// What the block after the head (past the blank lines) may still turn into decides: a block it may
 		// still join stays out of the head too.
-		if (!joinsAt(before, source, next)) return settled;
+		if (separated && !joinsAt(before, source, next)) return settled;
 		for (let i = settled - 1; i < cut; i++) next -= tokens[i]!.raw.length;
 		cut = settled - 1;
 	}
@@ -1335,8 +1358,54 @@ const INDENT_ENDED = /^ {0,3}\S/;
 /** A display math opener at the start of a line (after quote or list indentation). */
 const OPEN_DISPLAY_MATH = /(?:^|\n)[ \t>]*(?:\$\$|\\\[|\\begin\{)/;
 
-function isClosedFence(token: Token): boolean {
-	return token.type === "code" && /\n[ \t]*(?:`{3,}|~{3,})[ \t]*\n?$/.test(token.raw);
+/** Rows before the first line that later Markdown can still reinterpret. */
+function paragraphHead(
+	token: Tokens.Paragraph,
+	text: string,
+	width: number,
+	rows: number,
+	options: MarkdownOptions,
+): number {
+	const { raw } = token;
+	// Keep a full lookahead line for setext and table delimiters. If that line becomes a
+	// heading, a hard break or a prose style reset before it can still change too.
+	let end = raw.lastIndexOf("\n", raw.lastIndexOf("\n") - 1);
+	if (end <= 0) return 0;
+	if (options.textStyle || raw[end - 1] === "\\" || raw.endsWith("  ", end)) end = raw.lastIndexOf("\n", end - 1);
+	// A bare math environment can take the preceding `lhs =` line with it.
+	if (end <= 0 || /^[^\n]*[=([{][ \t]*\n {0,3}\\begin\{/.test(raw)) return 0;
+
+	// Reuse the paragraph's inline tokens. A delimiter left as text can gain a closer;
+	// a span crossing a newline (including a speculative closer) can absorb that break.
+	let offset = 0;
+	for (const part of token.tokens) {
+		if (offset >= end) break;
+		if (part.type === "text") {
+			const open = part.raw.search(/[*_`~[\]$<\x1b]|\\begin\{/);
+			if (open >= 0) end = Math.min(end, offset + open);
+		} else if (
+			part.type === "html" ||
+			part.type === "ansi" ||
+			part.raw === "\\(" ||
+			part.raw === "\\[" ||
+			(part.type !== "br" && part.raw.includes("\n"))
+		) {
+			end = offset;
+			break;
+		}
+		offset += part.raw.length;
+	}
+
+	let at = -1;
+	for (let i = raw.indexOf("\n"); i >= 0 && i <= end; i = raw.indexOf("\n", i + 1)) {
+		at = text.indexOf("\n", at + 1);
+		if (at < 0) return 0;
+	}
+	if (at < 0) return 0;
+	// Measure only the shorter side, unless a prose style carries across the break.
+	return options.textStyle || at < text.length / 2
+		? wrap(text.slice(0, at), width).length
+		: rows - wrap(text.slice(at + 1), width).length;
 }
 
 /** Rows of the settled heads of streaming documents, by prefix (see `renderMarkdownFrame`). */
@@ -1556,11 +1625,9 @@ function shieldMarks(source: string, marks: readonly TspSpan[]): { source: strin
 }
 
 /**
- * Rows of `source` at `width` and the stable prefix among them: the rows of
- * every block before the last one being written (and the blank row after
- * them), plus the top padding, plus the finished lines when that last block
- * is a fenced code block ({@link streamingFence}). With `stream` off nothing is
- * stable: the caller owns the whole document.
+ * Rows of `source` at `width` and the stable prefix among them, including any
+ * complete lines within the first unsettled paragraph or open code fence.
+ * With `stream` off nothing is stable: the caller owns the whole document.
  */
 export function renderMarkdownFrame(source: string, width: number, options: MarkdownOptions): MarkdownFrame {
 	const shown = options.marks?.length ? shieldMarks(source, options.marks) : undefined;
@@ -1598,13 +1665,13 @@ function renderFrame(source: string, width: number, given: MarkdownOptions): Mar
 	// too: rows are a function of the source up to them, whatever the settled count is.
 	const defined = lexed.links !== "";
 	if (settled === 0) {
-		const fence = { rows: 0 };
+		const partial = { rows: 0 };
 		const rows = defined
-			? renderPriorDefinitions(tokens, 0, inner, width, options, true, fence)
-			: renderPart(tokens, inner, width, options, key, true, fence);
+			? renderPriorDefinitions(tokens, 0, inner, width, options, true, partial)
+			: renderPart(tokens, inner, width, options, key, true, partial);
 		return {
 			rows: paddingY > 0 ? padVertically(rows, width, paddingY, []) : rows,
-			stable: fence.rows > 0 ? paddingY + fence.rows : 0,
+			stable: partial.rows > 0 ? paddingY + partial.rows : 0,
 		};
 	}
 	// Rows of a settled head are a function of its source alone (each block resolves reference links
@@ -1629,15 +1696,15 @@ function renderFrame(source: string, width: number, given: MarkdownOptions): Mar
 				: renderPriorDefinitions(tokens.slice(0, settled), 0, inner, width, options, false);
 		if (settledKey !== undefined) settledHeads.set(settledKey, headRows);
 	}
-	const fence = { rows: 0 };
+	const partial = { rows: 0 };
 	const tailRows = defined
-		? renderPriorDefinitions(tokens, settled, inner, width, options, true, fence)
-		: renderPart(tokens.slice(settled), inner, width, options, key, true, fence);
+		? renderPriorDefinitions(tokens, settled, inner, width, options, true, partial)
+		: renderPart(tokens.slice(settled), inner, width, options, key, true, partial);
 	const separator = headRows.length > 0 && tailRows.length > 0;
 	const rows: string[] = [];
 	for (let i = 0; i < paddingY; i++) rows.push(spaces(width));
 	for (const row of headRows) rows.push(row);
-	const stable = rows.length + (separator ? 1 : 0) + fence.rows;
+	const stable = rows.length + (separator ? 1 : 0) + partial.rows;
 	if (separator) rows.push(spaces(width));
 	for (const row of tailRows) rows.push(row);
 	for (let i = 0; i < paddingY; i++) rows.push(spaces(width));
