@@ -4825,9 +4825,11 @@ export async function processResponsesStream<TApi extends Api>(
 			// Breaking unwinds the iterator chain (the consumer's `.return()`
 			// reaches the SDK stream), actively releasing the connection.
 			break;
-		} else if (event.type === "error") {
-			throwOpenAIResponsesEventError(event, output, model.provider);
-		} else if (event.type === "response.failed") {
+		} else if (
+			event.type === "error" ||
+			event.type === "response.failed" ||
+			(!event.type && AIError.hasInBandErrorPayload(event))
+		) {
 			throwOpenAIResponsesEventError(event, output, model.provider);
 		}
 	}
@@ -5264,12 +5266,14 @@ export function throwOpenAIResponsesEventError(
 	provider: string,
 ): never {
 	const envelope = event as unknown as Record<string, unknown>;
-	if (event.type === "error") {
+	// Some gateways send `event: error` with only the checked `{ error: ... }` payload in data.
+	if (event.type === "error" || !event.type) {
 		const error = isRecord(envelope.error) ? envelope.error : envelope;
 		const inBand = AIError.createInBandProviderError(event);
 		if (inBand) throw inBand;
+		const detail = typeof envelope.error === "string" ? envelope.error : error.message;
 		throw new AIError.ProviderResponseError(
-			`Error Code ${error.code ?? "unknown"}: ${error.message ?? "no message"}`,
+			`Error Code ${error.code ?? error.type ?? "unknown"}: ${detail ?? "no message"}`,
 			{ provider, kind: "output" },
 		);
 	}
