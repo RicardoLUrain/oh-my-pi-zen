@@ -16,6 +16,8 @@ Every method returns `{ files: [{ path, size, contentType?, field?, width?, heig
 - `media.image.edit(images, prompt?, options?)`: edit or remix one or more images (`images` may be one input or an array).
   - Multiple references: refer to them in `prompt` as `Image 1`, `Image 2`, etc.
   - Options: same as `gen`, plus `strength` (`0..1`), `references` (secondary style/character refs){% if hosted_image %}, `mask` (routes to inpaint){% endif %}.
+- On image-role models, use `size: "square"` (1024x1024), `"landscape"` (1536x1024), `"portrait"` (1024x1536) or `"WIDTHxHEIGHT"`. `count` is 1–4; each image runs as a parallel single-image request.
+- For cutouts, icons and sprites, use `background: "transparent"` with a PNG output. `"auto"` and `"opaque"` are also supported. `quality` is `"low"`, `"medium"` or `"high"` (default high). Check `files` for actual dimensions and provider-reported quality, and `failures` for skipped candidates. Hosted models use their own schema.
 {% if image_model_required %}
 - `model` is required on `gen` and `edit` (no default image role is configured).
 {% elif hosted_image %}
