@@ -96,6 +96,8 @@ With the default batched task schema, supply shared `context` and per-item `task
 
 `/model`'s Roles view can assign and persist custom role mappings such as `review`, `fast`, and `good`. Changing only the active or default session selection does not remap those roles.
 
+Native task calls treat blank or `null` values for `effort`, `schemaMode`, `isolated`, and `tools` as omitted. A blank or `null` `wake` inherits the batch policy on an item and defaults to `each` on the batch itself. A blank top-level `agent` is ignored, but a named agent belongs on the item. Explicit `isolated: false` and caller schemas (including `{}` and `null`) remain overrides. `outputSchema: false` still fails structured preflight because it rejects every output.
+
 ## User-tagged model agents
 
 Type `^` in the composer to choose a model from the same scope and ranking as the `Alt+P` session picker. Accepting a completion inserts an atomic chip showing its display name. For example, type `Have ^`, pick a model, then finish with `review this change`.
@@ -260,7 +262,7 @@ A call's per-call `model` (task item / flat call, eval `agent()` / `workpool()`;
 
 Only the operator's layers can turn it on: a project's `task.perCallModel` can lower the mode (`on` → `eval` → `off`) but never raise it.
 
-A `model` that is empty or whitespace, or an empty array, counts as omitted for every per-call selector: a task item, flat call, `agent()` or `workpool()` uses the agent's configured model instead of failing the gate.
+A `model` that is empty or whitespace, or an empty array, counts as omitted for every per-call selector: a task item, flat call, `agent()` or `workpool()` uses the agent's configured model instead of failing the gate. Native task calls also treat `model: null` as omitted.
 
 A per-call `model` is exactly one `provider/model-id[@upstream][:level]` (for example `anthropic/claude-sonnet-4-5:high`). The optional `@upstream` pin is supported only by aggregators and is part of the model identity: pinned and unpinned routes are different models for approval. The optional `:level` is clamped to a level the model supports, still bounded by `task.maxEffort`; a literal catalog id wins over splitting a level-shaped suffix. An explicit `:level` also wins over the same item's coarse `effort` hint; without one, or with `:auto`, the hint picks the level. Role aliases (including `@default` and a legacy `pi/<role>` naming a built-in or configured custom role), arrays, comma lists, globs and partial ids fail preflight; when `task.perCallModel` refuses the call, that error is reported first. It is matched literally against the available chat models; there is no fuzzy resolution, and a non-chat model is rejected with that reason.
 
