@@ -338,6 +338,21 @@ describe("media.image routing and availability", () => {
 		expect(result.content.filter(item => item.type === "image")).toHaveLength(1);
 	});
 
+	it("only submits transparent hosted jobs when the schema supports transparency", async () => {
+		useSchema("fal/flux-2-pro", obj(["prompt"], { prompt: STR }));
+		await expect(runImage("gen", { prompt: "sprite", background: "transparent" })).rejects.toThrow(/transparent/);
+		expect(submitted()).toBeUndefined();
+		useSchema("fal/cutout", obj(["prompt"], { prompt: STR, background: STR, quality: STR }));
+		await runImage("gen", {
+			prompt: "sprite",
+			background: "transparent",
+			quality: "medium",
+			model: "fal/cutout",
+			outputPath: path.join(dir.path(), "cutout.png"),
+		});
+		expect(submitted()?.input).toMatchObject({ background: "transparent", quality: "medium" });
+	});
+
 	it("respects an explicit model selector and hosted fal prefix", async () => {
 		useSchema("fal/flux-2-pro", obj(["prompt"], { prompt: STR }));
 		const result = await runImage("gen", { prompt: "a fox", model: "stencil/fal/flux-2-pro" }, BOTH);
@@ -1293,13 +1308,8 @@ describe("media.image schema edge cases", () => {
 });
 
 describe("media.image role-based providers", () => {
-	function imageJsonResponse(count = 1): Response {
-		return new Response(
-			JSON.stringify({
-				data: Array.from({ length: count }, () => ({ b64_json: PNG_BASE64, media_type: "image/png" })),
-			}),
-			{ status: 200, headers: { "content-type": "application/json" } },
-		);
+	function imageJsonResponse(): Response {
+		return Response.json({ data: [{ b64_json: PNG_BASE64, media_type: "image/png" }] });
 	}
 
 	it("saves role-based gen output to outputPath and reports resampling", async () => {
@@ -1326,7 +1336,8 @@ describe("media.image role-based providers", () => {
 		);
 		expect(requests).toHaveLength(1);
 		expect(requests[0]?.url).toBe("https://deepinfra.example/v1/images/generations");
-		expect(requests[0]?.body).toMatchObject({ size: "8x4", n: 1, prompt: "a lighthouse." });
+		expect(requests[0]?.body).toMatchObject({ size: "8x4", prompt: "a lighthouse." });
+		expect(requests[0]?.body).not.toHaveProperty("n");
 		expect(result.details.files[0]).toMatchObject({
 			path: out,
 			contentType: "image/png",
@@ -1386,13 +1397,91 @@ describe("media.image role-based providers", () => {
 		expect(result.details.files).toHaveLength(1);
 	});
 
-	it("numbers multiple role-based outputs in an outputPath directory", async () => {
-		const model = catalogModel("deepinfra", "first-image", "openai-images");
-		const fetchImpl: FetchImpl = async () => imageJsonResponse(2);
-		const ctx = roleContext(imageRole("deepinfra", "first-image"), [model], fetchImpl);
+	it("edits a local reference with a named size and reports returned rather than requested quality", async () => {
+		const model = catalogModel("relay", "gpt-image-2", "openai-images");
+		const ref = path.join(dir.path(), "reference.png");
+		await Bun.write(ref, PNG_BYTES);
+		const ctx = roleContext(imageRole(model.provider, model.id), [model], async (url, init) => {
+			expect(String(url)).toBe("https://relay.example/v1/images/edits");
+			expect(JSON.parse(String(init?.body))).toMatchObject({
+				images: [{ image_url: `data:image/png;base64,${PNG_BASE64}` }],
+				background: "transparent",
+				quality: "low",
+				output_format: "png",
+				size: "1536x1024",
+			});
+			return Response.json({ quality: "medium", data: [{ b64_json: PNG_BASE64 }] });
+		});
+		const result = await runImage(
+			"edit",
+			{
+				images: [{ path: ref }],
+				prompt: "change the color",
+				size: "landscape",
+				background: "transparent",
+				quality: "low",
+				outputPath: path.join(dir.path(), "edit.png"),
+			},
+			ROLE_ONLY,
+			ctx,
+		);
+		expect(result.details.files[0]).toMatchObject({
+			width: 1536,
+			height: 1024,
+			quality: "medium",
+			contentType: "image/png",
+		});
+		expect(result.content[0]).toMatchObject({ text: expect.stringContaining("1536x1024, quality medium") });
+	});
+
+	it("rejects invalid controls and lossy alpha output before contacting an image provider", async () => {
+		const model = catalogModel("relay", "gpt-image-2", "openai-images");
+		let requests = 0;
+		const ctx = roleContext(imageRole(model.provider, model.id), [model], async () => {
+			requests++;
+			return imageJsonResponse();
+		});
+		for (const fields of [
+			{ count: 0 },
+			{ count: 1.5 },
+			{ count: 5 },
+			{ background: "clear" },
+			{ quality: "unlimited" },
+			{ background: "transparent", outputPath: "sprite.jpg" },
+		]) {
+			await expect(runImage("gen", { prompt: "sprite", ...fields }, ROLE_ONLY, ctx)).rejects.toThrow(
+				/count|background|quality|JPEG/i,
+			);
+		}
+		expect(requests).toBe(0);
+	});
+
+	it("runs a batch concurrently, numbers its outputs and journals the combined usage without the prompt", async () => {
+		const model = catalogModel("relay", "gpt-image-2", "openai-images");
+		const bodies: Record<string, unknown>[] = [];
+		const { promise, resolve } = Promise.withResolvers<void>();
+		const fetchImpl: FetchImpl = async (_url, init) => {
+			bodies.push(JSON.parse(String(init?.body)));
+			if (bodies.length === 2) resolve();
+			await promise;
+			return Response.json({ data: [{ b64_json: PNG_BASE64 }], usage: { input_tokens: 12, output_tokens: 34 } });
+		};
+		const ctx = roleContext(imageRole(model.provider, model.id), [model], fetchImpl);
 		const outDir = `${path.join(dir.path(), "frames")}/`;
 		const result = await runImage("gen", { prompt: "two frames", count: 2, outputPath: outDir }, ROLE_ONLY, ctx);
 		expect(result.details.files).toHaveLength(2);
+		expect(bodies).toHaveLength(2);
+		for (const body of bodies) expect(body).not.toHaveProperty("n");
+		expect(new Set(result.details.files.map(file => file.path)).size).toBe(2);
+		const usage = ctx.sessionManager.getEntries().filter(entry => entry.type === "model_usage");
+		expect(usage).toHaveLength(1);
+		expect(usage[0]).toMatchObject({
+			purpose: "image-gen",
+			role: "image",
+			provider: "relay",
+			usage: { input: 24, output: 68 },
+		});
+		expect(usage[0]?.completion).toBeUndefined();
 		for (const file of result.details.files) {
 			expect(path.dirname(file.path)).toBe(path.join(dir.path(), "frames"));
 			expect(await Bun.file(file.path).exists()).toBe(true);

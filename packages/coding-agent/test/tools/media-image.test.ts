@@ -255,7 +255,12 @@ describe("image requests by catalog model", () => {
 			settings: imageRole(primary, second),
 			credentials,
 		});
-		expect((await run()).details?.model).toBe("second-image");
+		const result = await run();
+		expect(result.details.model).toBe("second-image");
+		expect(result.details.failures?.[0]).toMatchObject({
+			model: `${primary.provider}/${primary.id}`,
+			reason: expect.stringContaining(primary === first ? "Credentials" : "Unsupported"),
+		});
 		expect(requests.map(req => req.url)).toEqual(["https://openrouter.example/v1/images"]);
 	});
 
@@ -264,7 +269,12 @@ describe("image requests by catalog model", () => {
 		const succeeded = imageClient(opts, index =>
 			index === 0 ? new Response("first failed", { status: 503 }) : imageResponse(),
 		);
-		expect((await succeeded.run()).details?.model).toBe("second-image");
+		const outcome = await succeeded.run();
+		expect(outcome.details.model).toBe("second-image");
+		expect(outcome.details.failures?.[0]?.reason).toContain("first failed");
+		expect(outcome.content[0]).toMatchObject({
+			text: expect.stringContaining("Completed by openrouter/second-image after deepinfra/first-image"),
+		});
 
 		const gatewayPage = `<!DOCTYPE html><body>${"<p>Bad gateway</p>\n".repeat(500)}</body>`;
 		const failed = imageClient(opts, index =>
@@ -314,10 +324,10 @@ describe("image requests by catalog model", () => {
 		const result = await run({ images: input, aspect_ratio: "16:9" });
 		expect(requests[0]?.body).toMatchObject({
 			model: "second-image",
-			n: 1,
 			aspect_ratio: "16:9",
 			input_references: [{ type: "image_url", image_url: { url: `data:image/png;base64,${PNG_DATA}` } }],
 		});
+		expect(requests[0]?.body).not.toHaveProperty("n");
 		expect(result.content).toEqual([
 			expect.objectContaining({ type: "text" }),
 			{ type: "image", data: PNG_DATA, mimeType: "image/webp" },
@@ -384,6 +394,99 @@ describe("image requests by catalog model", () => {
 		const text = result.content[0]?.type === "text" ? result.content[0].text : "";
 		expect(text).toContain("Model: gpt-image-2-codex (catalog entry openai-codex/gpt-image-2)");
 		expect(text).toContain("(1774x887, quality low)");
+	});
+
+	it("does not send references to the session provider when a configured chain is exhausted", async () => {
+		const { run, requests } = imageClient(
+			{
+				models: [first, active, xai],
+				activeModel: active,
+				settings: Settings.isolated({
+					modelRoles: { image: "deepinfra/first-image" },
+					"retry.fallbackChains": { image: [] },
+				}),
+			},
+			() => new Response("busy", { status: 503 }),
+		);
+		await expect(run({ images: input })).rejects.toThrow("busy");
+		expect(requests.map(request => request.url)).toEqual(["https://deepinfra.example/v1/images/edits"]);
+	});
+
+	it("skips incompatible models before sending a transparent image request", async () => {
+		const legacy = catalogModel("legacy", "dall-e-3", "openai-images");
+		const relay = catalogModel("relay", "gpt-image-2", "openai-images");
+		const { run, requests } = imageClient({ models: [legacy, relay], settings: imageRole(legacy, relay) });
+		const result = await run({ background: "transparent" });
+		expect(requests.map(request => request.url)).toEqual(["https://relay.example/v1/images/generations"]);
+		expect(requests[0]?.body).toMatchObject({ background: "transparent", output_format: "png", quality: "high" });
+		expect(result.details.failures?.[0]).toMatchObject({
+			model: "legacy/dall-e-3",
+			reason: expect.stringContaining("transparent"),
+		});
+	});
+
+	it.each([false, true])(
+		"isolates OAuth and gateway credentials on fallback (gateway first: %s)",
+		async relayFirst => {
+			const relay = catalogModel("relay", "gpt-image-2", "openai-images");
+			const { run, requests } = imageClient(
+				{
+					models: [relay, codexImage, codexCarrier],
+					settings: relayFirst ? imageRole(relay, codexImage) : imageRole(codexImage, relay),
+					credentials: { "openai-codex": "oauth-codex", relay: "relay-key" },
+				},
+				index =>
+					index === 0
+						? new Response("unavailable", { status: 503 })
+						: relayFirst
+							? codexResponse(completed([imageItem(REAL_PNG_DATA)]))
+							: imageResponse(),
+			);
+			const outcome = await run({ background: "transparent" });
+			expect(outcome.details.provider).toBe(relayFirst ? "openai-codex" : "relay");
+			expect(requests).toHaveLength(2);
+			const codex = requests[relayFirst ? 1 : 0]!;
+			const gateway = requests[relayFirst ? 0 : 1]!;
+			expect(codex.headers.get("authorization")).toBe("Bearer oauth-codex");
+			expect(codex.body.tools).toMatchObject([
+				{ type: "image_generation", background: "transparent", output_format: "png", quality: "high" },
+			]);
+			expect(gateway.headers.get("authorization")).toBe("Bearer relay-key");
+			expect(gateway.url).toBe("https://relay.example/v1/images/generations");
+		},
+	);
+
+	it("loads a models.yml Images API entry with the gateway key, URL and custom headers", async () => {
+		const temp = TempDir.createSync("omp-image-registry-");
+		try {
+			const configPath = path.join(temp.path(), "models.yml");
+			await Bun.write(
+				configPath,
+				"providers:\n  gateway:\n    baseUrl: https://gateway.example/v1\n    apiKey: fixture-gateway-key\n    headers:\n      X-Team: artwork\n    models:\n      - id: gpt-image-2\n        api: openai-images\n",
+			);
+			const registry = new ModelRegistry(createInMemoryAuthStorage(), configPath);
+			const model = registry.find("gateway", "gpt-image-2")!;
+			expect(model.kind).toBe("image");
+			const { ctx, requests } = imageClient({ models: [model], settings: imageRole(model) });
+			await generate({ ...ctx, modelRegistry: registry });
+			expect(requests[0]?.url).toBe("https://gateway.example/v1/images/generations");
+			expect(requests[0]?.headers.get("authorization")).toBe("Bearer fixture-gateway-key");
+			expect(requests[0]?.headers.get("x-team")).toBe("artwork");
+		} finally {
+			temp.removeSync();
+		}
+	});
+
+	it("reports the actual dimensions and unreported quality, with distinct files for concurrent calls", async () => {
+		const { run } = imageClient({ models: [first], settings: imageRole(first) }, () =>
+			Response.json({ size: "900x800", data: [{ b64_json: REAL_PNG_DATA }] }),
+		);
+		const [a, b] = await Promise.all([run(), run()]);
+		expect(a.details.imagePaths[0]).not.toBe(b.details.imagePaths[0]);
+		expect(a.details.files[0]).toMatchObject({ width: 3, height: 2 });
+		expect(a.content[0]).toMatchObject({ text: expect.stringContaining("3x2, quality unreported") });
+		for (const outcome of [a, b])
+			expect((await Bun.file(outcome.details.imagePaths[0]!).bytes()).toBase64()).toBe(REAL_PNG_DATA);
 	});
 
 	it("fails when Codex returns no image", async () => {

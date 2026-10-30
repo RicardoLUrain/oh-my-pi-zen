@@ -38,27 +38,42 @@ function formOf(init: RequestInit | undefined): FormData {
 describe("auth gateway images", () => {
 	it("translates OpenAI generations and returns the OpenAI image wire response", async () => {
 		await using gw = await imageGateway(imageModel("openai", "gpt-image-test"), () =>
-			imageAnswer({ created: 1, usage: { input_tokens: 11, output_tokens: 7, total_tokens: 18 } }),
+			imageAnswer({
+				created: 1,
+				data: [{ b64_json: IMAGE_DATA, size: "17x23", quality: "medium" }],
+				usage: { input_tokens: 11, output_tokens: 7, total_tokens: 18 },
+			}),
 		);
 		const response = await gw.post("/v1/images/generations", {
 			model: "openai/gpt-image-test",
 			prompt: "paint a lighthouse",
 			n: 2,
 			size: "1536x1024",
+			background: "transparent",
+			quality: "low",
 			response_format: "b64_json",
 		});
 		expect(response.status).toBe(200);
-		expect(gw.calls).toMatchObject([
-			{
+		expect(gw.calls).toHaveLength(2);
+		for (const call of gw.calls) {
+			expect(call).toMatchObject({
 				url: "https://openai.example/v1/images/generations",
 				auth: "Bearer key-openai",
-				json: { model: "gpt-image-test", prompt: "paint a lighthouse", n: 2, size: "1536x1024" },
-			},
-		]);
-		expect(gw.calls[0].json).not.toHaveProperty("response_format");
+				json: {
+					model: "gpt-image-test",
+					prompt: "paint a lighthouse",
+					size: "1536x1024",
+					background: "transparent",
+					quality: "low",
+					output_format: "png",
+				},
+			});
+			expect(call.json).not.toHaveProperty("response_format");
+			expect(call.json).not.toHaveProperty("n");
+		}
 		expect(await response.json()).toMatchObject({
-			data: [{ b64_json: IMAGE_DATA }],
-			usage: { prompt_tokens: 11, completion_tokens: 7, total_tokens: 18 },
+			data: Array.from({ length: 2 }, () => ({ b64_json: IMAGE_DATA, size: "17x23", quality: "medium" })),
+			usage: { prompt_tokens: 22, completion_tokens: 14, total_tokens: 36 },
 		});
 	});
 
@@ -69,6 +84,8 @@ describe("auth gateway images", () => {
 		form.set("prompt", "replace the sky");
 		form.set("size", "1024x1024");
 		form.set("n", "1");
+		form.set("background", "transparent");
+		form.set("quality", "medium");
 		form.set("image", new File([new TextEncoder().encode("source-image")], "source.png", { type: "image/png" }));
 		const response = await fetch(`${gw.url}/v1/images/edits`, {
 			method: "POST",
@@ -81,6 +98,10 @@ describe("auth gateway images", () => {
 		expect(gw.calls[0].headers.get("content-type")).toBeNull();
 		const upstream = formOf(gw.calls[0].init);
 		expect(upstream.get("prompt")).toBe("replace the sky");
+		expect(upstream.get("background")).toBe("transparent");
+		expect(upstream.get("quality")).toBe("medium");
+		expect(upstream.get("output_format")).toBe("png");
+		expect(upstream.has("n")).toBe(false);
 		const image = upstream.get("image");
 		if (!(image instanceof File)) throw new Error("Expected an upstream image file");
 		expect(image.type).toBe("image/png");
@@ -112,8 +133,19 @@ describe("auth gateway images", () => {
 			});
 			expect(response.status).toBe(200);
 			expect(gw.calls).toMatchObject([
-				{ url: "https://openrouter.example/v1/images", auth: "Bearer key-openrouter", json: body },
+				{
+					url: "https://openrouter.example/v1/images",
+					auth: "Bearer key-openrouter",
+					json: {
+						model: body.model,
+						prompt: body.prompt,
+						aspect_ratio: body.aspect_ratio,
+						image_size: body.image_size,
+						response_format: body.response_format,
+					},
+				},
 			]);
+			expect(gw.calls[0].json).not.toHaveProperty("n");
 			await response.json();
 			expect(recorded).toMatchObject([
 				{
@@ -194,12 +226,14 @@ describe("auth gateway images", () => {
 		const fetchStub: FetchImpl = async input =>
 			input.toString() === "https://cdn.example/result.webp"
 				? new Response(bytes, { headers: { "content-type": "image/webp" } })
-				: Response.json({ data: [{ url: "https://cdn.example/result.webp" }] });
+				: Response.json({ quality: "medium", data: [{ url: "https://cdn.example/result.webp", size: "32x16" }] });
 		const result = await generateImage(
 			imageModel("openai", "url-image-test"),
 			{ prompt: "paint" },
 			{ apiKey: "test-key", fetch: fetchStub },
 		);
-		expect(result.images).toEqual([{ data: bytes.toBase64(), mimeType: "image/webp" }]);
+		expect(result.images).toEqual([
+			{ data: bytes.toBase64(), mimeType: "image/webp", size: "32x16", quality: "medium" },
+		]);
 	});
 });

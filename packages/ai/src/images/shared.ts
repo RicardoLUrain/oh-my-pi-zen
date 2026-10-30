@@ -1,10 +1,15 @@
 import type { FetchImpl, Model, Usage } from "@oh-my-pi/pi-catalog/types";
-import { base64ImageDataFailureReason, isRecord, parseImageMetadata, USER_AGENT } from "@oh-my-pi/pi-utils";
-import type { ApiKey } from "../auth-retry";
-import { withAuth } from "../auth-retry";
+import {
+	base64ImageDataFailureReason,
+	isRecord,
+	parseImageMetadata,
+	tryParseJson,
+	USER_AGENT,
+} from "@oh-my-pi/pi-utils";
+import { type ApiKey, isAuthRetryableError, withAuth } from "../auth-retry";
 import * as AIError from "../error";
 import type { ImageContent } from "../types";
-import { mediaRequestError, mediaRequestHeaders, modelHeaders } from "../utils/media-request";
+import { mediaRequestError, mediaRequestHeaders } from "../utils/media-request";
 import type { GeneratedImage, ImageInput } from "./types";
 
 export class ImageApiError extends AIError.ProviderHttpError {
@@ -38,24 +43,26 @@ export function imageBaseUrl(model: Model): string {
 	return model.baseUrl.replace(/\/+$/, "");
 }
 
+function imageErrorDetails(text: string) {
+	const body = tryParseJson(text);
+	const { detail, code } = AIError.OpenAIHttpError.parseEnvelope(body, text);
+	return { message: isRecord(body) && typeof body.detail === "string" ? body.detail : (detail ?? text), code };
+}
+
 export function errorMessage(rawText: string): string {
-	try {
-		const parsed = JSON.parse(rawText) as { detail?: string; error?: { message?: string } };
-		return parsed.detail ?? parsed.error?.message ?? rawText;
-	} catch {
-		return rawText;
-	}
+	return imageErrorDetails(rawText).message;
 }
 
 async function parseImageApiResponse(model: Model, response: Response): Promise<unknown> {
 	const text = await response.text();
 	if (!response.ok) {
+		const { message, code } = imageErrorDetails(text);
 		throw mediaRequestError(
 			model,
 			new ImageApiError(
-				`${model.provider}/${model.id} image request failed (${response.status}): ${errorMessage(text)}`,
+				`${model.provider}/${model.id} image request failed (${response.status}): ${message}`,
 				response.status,
-				{ headers: response.headers },
+				{ headers: response.headers, code },
 			),
 			text,
 		);
@@ -74,65 +81,84 @@ async function parseImageApiResponse(model: Model, response: Response): Promise<
 /** Request URL, or a builder for routes that depend on the bearer (xAI's `XAI_BASE_URL` rule). */
 type ImageRequestUrl = string | ((bearer: string) => string);
 
-export async function postJson(options: {
+function isMissingImageRoute(error: unknown): boolean {
+	// A model/resource 404 or an unsettled job isn't a missing /edits route.
+	return (
+		error instanceof ImageApiError &&
+		error.status === 404 &&
+		(!error.code ||
+			error.code === "not_found" ||
+			error.code === "route_not_found" ||
+			error.code === "endpoint_not_found")
+	);
+}
+
+export async function postImageRequest(options: {
 	model: Model;
 	url: ImageRequestUrl;
-	body: unknown;
+	/** Only JSON edit relays that accept identical references on /generations. */
+	editFallbackUrl?: string;
+	body: Record<string, unknown> | FormData;
 	apiKey: ApiKey;
 	fetch: FetchImpl;
 	signal?: AbortSignal;
 	sessionId?: string;
 }): Promise<unknown> {
+	const body = options.body instanceof FormData ? options.body : JSON.stringify(options.body);
 	return withAuth(
 		options.apiKey,
 		async key => {
 			const url = typeof options.url === "string" ? options.url : options.url(key);
-			const response = await options.fetch(url, {
+			const init: RequestInit = {
 				method: "POST",
 				headers: {
 					...(await mediaRequestHeaders(options.model, options.sessionId, options.signal)),
 					Authorization: `Bearer ${key}`,
-					"Content-Type": "application/json",
+					...(typeof body === "string" ? { "Content-Type": "application/json" } : {}),
 					"User-Agent": USER_AGENT,
 				},
-				body: JSON.stringify(options.body),
+				body,
 				signal: options.signal,
-			});
-			return parseImageApiResponse(options.model, response);
+			};
+			const response = await options.fetch(url, init);
+			try {
+				return await parseImageApiResponse(options.model, response);
+			} catch (error) {
+				if (!options.editFallbackUrl || !isMissingImageRoute(error)) throw error;
+				// The fallback must use the same bearer, headers and full edit payload, never a text-only request.
+				return parseImageApiResponse(options.model, await options.fetch(options.editFallbackUrl, init));
+			}
 		},
-		{ signal: options.signal },
+		{
+			signal: options.signal,
+			isAuthError: error => !(error instanceof AIError.MediaJobUnsettledError) && isAuthRetryableError(error),
+		},
 	);
 }
 
-export async function postMultipart(options: {
-	model: Model;
-	url: ImageRequestUrl;
-	body: FormData;
-	apiKey: ApiKey;
-	fetch: FetchImpl;
-	signal?: AbortSignal;
-}): Promise<unknown> {
-	return withAuth(
-		options.apiKey,
-		async key => {
-			const url = typeof options.url === "string" ? options.url : options.url(key);
-			const response = await options.fetch(url, {
-				method: "POST",
-				headers: {
-					...(await modelHeaders(options.model, options.signal)),
-					Authorization: `Bearer ${key}`,
-					"User-Agent": USER_AGENT,
-				},
-				body: options.body,
-				signal: options.signal,
-			});
-			return parseImageApiResponse(options.model, response);
-		},
-		{ signal: options.signal },
-	);
+/** Prefer actual dimensions to the provider's report, reading only the header of base64 payloads. */
+export function generatedImage(
+	data: string | Uint8Array,
+	{ mimeType, size, quality }: { mimeType?: unknown; size?: unknown; quality?: unknown },
+): GeneratedImage {
+	const metadata = parseImageMetadata(typeof data === "string" ? Buffer.from(data.slice(0, 512), "base64") : data);
+	const image: GeneratedImage = {
+		data: typeof data === "string" ? data : data.toBase64(),
+		mimeType: typeof mimeType === "string" ? mimeType : (metadata?.mimeType ?? "image/png"),
+	};
+	if (metadata?.width && metadata.height) image.size = `${metadata.width}x${metadata.height}`;
+	else if (typeof size === "string") image.size = size;
+	if (typeof quality === "string") image.quality = quality;
+	return image;
 }
 
-async function imageFromUrl(url: string, fetch: FetchImpl, signal?: AbortSignal): Promise<GeneratedImage> {
+async function imageFromUrl(
+	url: string,
+	fetch: FetchImpl,
+	signal: AbortSignal | undefined,
+	size: unknown,
+	quality: unknown,
+): Promise<GeneratedImage> {
 	const response = await fetch(url, { signal });
 	if (!response.ok) {
 		const text = await response.text();
@@ -146,8 +172,7 @@ async function imageFromUrl(url: string, fetch: FetchImpl, signal?: AbortSignal)
 			kind: "envelope",
 		});
 	}
-	const bytes = new Uint8Array(await response.arrayBuffer());
-	return { data: bytes.toBase64(), mimeType };
+	return generatedImage(await response.bytes(), { mimeType, size, quality });
 }
 
 export async function decodeImageResponse(
@@ -155,37 +180,26 @@ export async function decodeImageResponse(
 	fetch: FetchImpl,
 	signal?: AbortSignal,
 ): Promise<{ images: GeneratedImage[]; usage: Usage }> {
-	if (value === null || typeof value !== "object") {
+	if (!isRecord(value)) {
 		throw new AIError.ProviderResponseError("Image API returned a malformed response", { kind: "envelope" });
 	}
-	const root = value as { data?: unknown; usage?: unknown };
-	if (!Array.isArray(root.data)) {
+	if (!Array.isArray(value.data)) {
 		throw new AIError.ProviderResponseError("Image API response is missing data", { kind: "envelope" });
 	}
 	const images: GeneratedImage[] = [];
-	for (const item of root.data) {
-		if (item === null || typeof item !== "object") continue;
-		const image = item as { b64_json?: unknown; url?: unknown; media_type?: unknown; mime_type?: unknown };
-		// OpenRouter names the type `media_type`; xAI and Stencil Cloud name it `mime_type`.
-		const reportedType = image.media_type ?? image.mime_type;
+	for (const image of value.data) {
+		if (!isRecord(image)) continue;
+		const size = image.size ?? value.size;
+		const quality = image.quality ?? value.quality;
 		if (typeof image.b64_json === "string" && image.b64_json.length > 0) {
-			const mimeType =
-				typeof reportedType === "string" ? reportedType : (sniffBase64ImageMimeType(image.b64_json) ?? "image/png");
-			images.push({ data: image.b64_json, mimeType });
+			// OpenRouter names the type `media_type`; xAI and Stencil Cloud name it `mime_type`.
+			const mimeType = image.media_type ?? image.mime_type;
+			images.push(generatedImage(image.b64_json, { mimeType, size, quality }));
 		} else if (typeof image.url === "string" && image.url.length > 0) {
-			images.push(await imageFromUrl(image.url, fetch, signal));
+			images.push(await imageFromUrl(image.url, fetch, signal, size, quality));
 		}
 	}
-	return { images, usage: usageFromWire(root.usage) };
-}
-
-/**
- * Mime type of a base64 image, read from its header only. 64 base64 chars
- * decode to 48 bytes, past every magic number `parseImageMetadata` checks, so
- * multi-MB payloads are never fully decoded just to be labelled.
- */
-export function sniffBase64ImageMimeType(base64: string): string | undefined {
-	return parseImageMetadata(Buffer.from(base64.slice(0, 64), "base64"))?.mimeType;
+	return { images, usage: usageFromWire(value.usage) };
 }
 
 /**

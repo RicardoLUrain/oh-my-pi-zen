@@ -14,6 +14,8 @@ export type { MediaContext } from "../media-context";
 export interface MediaFile extends SavedMedia {
 	width?: number;
 	height?: number;
+	/** Quality the image provider reported, not the requested value. */
+	quality?: string;
 }
 
 /** A file input: a local path, remote URL, or explicit path/url wrapper. */
