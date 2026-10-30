@@ -8,6 +8,7 @@ import {
 	ProviderHttpError,
 	STREAM_ENVELOPE_ERROR_PREFIX,
 } from "./classes";
+import { GATEWAY_CREDENTIAL_FAILURE_PATTERN, GATEWAY_TRANSIENT_PATTERN } from "./gateway-patterns";
 import {
 	is402BillingCapBody,
 	isAccountScopedCapText,
@@ -694,6 +695,7 @@ function isTransientErrorText(text: string): boolean {
 		PYTHON_HTTP2_STREAM_RESET_PATTERN.test(text) ||
 		PYTHON_HTTP_INCOMPLETE_CHUNK_PATTERN.test(text) ||
 		isStreamEnvelopeTruncationText(text) ||
+		GATEWAY_TRANSIENT_PATTERN.test(text) ||
 		TRANSIENT_TRANSPORT_PATTERN.test(text)
 	);
 }
@@ -986,6 +988,7 @@ export function classify(error: unknown, api?: Api): number {
 				linkMessage = link.errorMessage;
 			}
 		}
+		if (linkMessage && GATEWAY_CREDENTIAL_FAILURE_PATTERN.test(linkMessage)) return create(Flag.AuthFailed);
 
 		const linkStatus = status(link);
 		const textId = classifyText(linkMessage, linkStatus ?? governingTerminalStatus, causeTokenEvidence, api);
@@ -1296,6 +1299,10 @@ export function classifyMessage(message: {
 	const existingOverflowOnly =
 		existingId !== undefined && is(existingId, Flag.ContextOverflow) && !is(existingId, Flag.PayloadRejected);
 	const classificationMessage = message.errorClassificationMessage ?? message.errorMessage;
+	if (classificationMessage && GATEWAY_CREDENTIAL_FAILURE_PATTERN.test(classificationMessage)) {
+		message.errorId = create(Flag.AuthFailed);
+		return message.errorId;
+	}
 	const textId = classifyText(
 		classificationMessage,
 		currentStatus,

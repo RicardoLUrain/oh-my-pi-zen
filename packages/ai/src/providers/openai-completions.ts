@@ -12,6 +12,7 @@ import { isUnresolvedBlobRef, UNRESOLVED_BLOB_IMAGE_PLACEHOLDER } from "../utils
 import { renderDemotedThinking } from "../dialect/demotion";
 import type { InbandScanEvent } from "../dialect/types";
 import * as AIError from "../error";
+import { GATEWAY_TRANSIENT_PATTERN } from "../error/gateway-patterns";
 import { parseToolCallArguments } from "../utils/tool-call-arguments";
 import {
 	isReasoningField,
@@ -993,26 +994,31 @@ function parseOpenAICompletionsErrorStatus(value: unknown): number | undefined {
 }
 
 function createOpenAICompletionsStreamError(chunk: unknown, provider: string): Error | undefined {
-	if (!chunk || typeof chunk !== "object") return undefined;
-	const error = Reflect.get(chunk, "error");
-	const flatMessage = Reflect.get(chunk, "message");
-	const structuredError = error !== null && typeof error === "object";
-	if (!structuredError && typeof error !== "string" && typeof flatMessage !== "string") return undefined;
+	if (!isRecord(chunk)) return undefined;
+	const { error, message } = chunk;
+	if (error === undefined) {
+		if (typeof message !== "string" || !message.trim()) return undefined;
+	} else if (!AIError.hasInBandErrorPayload(chunk)) return undefined;
 
 	const parsed = AIError.OpenAIHttpError.parseEnvelope(chunk, undefined);
 	const detail = parsed.detail ?? "Provider returned an in-band OpenAI completions stream error";
-	if (!structuredError) {
+	if (!isRecord(error)) {
 		return new AIError.ProviderResponseError(detail, { provider, kind: "runtime" });
 	}
 
-	const typeValue = Reflect.get(error, "type");
-	const codeValue = Reflect.get(error, "code");
-	const type = typeof typeValue === "string" ? typeValue.trim() : undefined;
+	const type = typeof error.type === "string" ? error.type.trim() : undefined;
 	const status =
-		parseOpenAICompletionsErrorStatus(codeValue) ??
+		parseOpenAICompletionsErrorStatus(error.code) ??
 		(type ? OPENAI_COMPLETIONS_ERROR_STATUS_BY_TYPE[type.toUpperCase()] : undefined);
 	if (status === undefined) {
-		return new AIError.ProviderResponseError(detail, { provider, kind: "runtime" });
+		// Retain recognized transport codes hidden by HTTP 200, while leaving
+		// unrelated validation/quota envelopes on their existing formatting path.
+		const { code } = parsed;
+		const transientCode = code && (AIError.isTransientStreamDropError(code) || GATEWAY_TRANSIENT_PATTERN.test(code));
+		return new AIError.ProviderResponseError(transientCode ? `${detail} (${code})` : detail, {
+			provider,
+			kind: "runtime",
+		});
 	}
 	return new AIError.ProviderHttpError(`${status} ${detail}`, status, { code: parsed.code });
 }
