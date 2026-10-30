@@ -39,28 +39,31 @@ describe("task wake waves", () => {
 		return { delivered, finish };
 	}
 
-	it("holds the call's results until the last settles, while an item's `each` delivers as it lands", async () => {
-		const manager = createManager();
-		const { delivered, finish } = await spawn(
-			manager,
-			{
-				context: "ctx",
-				wake: "all",
-				tasks: [
-					{ name: "First", task: "A." },
-					{ name: "Second", task: "B." },
-					{ name: "Solo", task: "C.", wake: "each" },
-				],
-			},
-			["First", "Second", "Solo"],
-		);
-		await finish("First");
-		await finish("Solo");
-		expect(delivered).toEqual(["Solo"]);
+	it.each([{}, { wake: " \t " }, { wake: null }])(
+		"inherits call-level `all` for %p while an explicit `each` delivers immediately",
+		async placeholder => {
+			const manager = createManager();
+			const { delivered, finish } = await spawn(
+				manager,
+				{
+					context: "ctx",
+					wake: "all",
+					tasks: [
+						{ name: "First", task: "A.", ...placeholder } as TaskParams,
+						{ name: "Second", task: "B." },
+						{ name: "Solo", task: "C.", wake: "each" },
+					],
+				},
+				["First", "Second", "Solo"],
+			);
+			await finish("First");
+			await finish("Solo");
+			expect(delivered).toEqual(["Solo"]);
 
-		await finish("Second");
-		expect(delivered).toEqual(["Solo", "First", "Second"]);
-	});
+			await finish("Second");
+			expect(delivered).toEqual(["Solo", "First", "Second"]);
+		},
+	);
 
 	it("delivers every result as it lands without `wake`", async () => {
 		const manager = createManager();
