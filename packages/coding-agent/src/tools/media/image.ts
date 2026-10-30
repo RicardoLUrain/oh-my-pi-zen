@@ -110,6 +110,8 @@ interface ImageRequest {
 	resolution?: string;
 	size?: string;
 	count?: number;
+	background?: string;
+	quality?: string;
 	outputFormat?: string;
 	seed?: number;
 	guidanceScale?: number;
@@ -217,6 +219,8 @@ const KNOWN_OPTION_KEYS = new Set([
 	"res",
 	"qualityTier",
 	"quality_tier",
+	"background",
+	"quality",
 	"size",
 	"imageSize",
 	"image_size",
@@ -624,17 +628,11 @@ function readRequest(action: MediaImageAction, params: RawParams): ImageRequest 
 		if (rawTarget !== undefined) targetResolution = stringOption(rawTarget, "targetResolution");
 	}
 
-	let count = numberOption(firstDefined(raw.count, raw.n, raw.numImages, raw.num_images, raw.samples), "count", note);
-	if (count !== undefined) {
-		const rounded = Math.round(count);
-		if (rounded < 1) {
-			note(`count: clamped ${count} -> 1`);
-			count = 1;
-		} else {
-			if (rounded !== count) note(`count: rounded ${count} -> ${rounded}`);
-			count = rounded;
-		}
-	}
+	const count = numberOption(
+		firstDefined(raw.count, raw.n, raw.numImages, raw.num_images, raw.samples),
+		"count",
+		note,
+	);
 
 	const outputFormat = outputFormatOption(
 		firstDefined(raw.outputFormat, raw.output_format, raw.format, raw.mime),
@@ -726,6 +724,8 @@ function readRequest(action: MediaImageAction, params: RawParams): ImageRequest 
 		resolution,
 		size,
 		count,
+		background: stringOption(raw.background, "background"),
+		quality: stringOption(raw.quality, "quality"),
 		outputFormat,
 		seed,
 		guidanceScale,
@@ -1917,7 +1917,11 @@ function buildHostedInput(
 	if (request.count !== undefined) {
 		handled.add("count");
 		if (action !== "vectorize") {
-			params.count = request.count;
+			// Heal hosted schema values only. Role-based counts drive real parallel calls and must be exact.
+			const rounded = Math.round(request.count);
+			if (rounded < 1) canonicalAdjustments.push(`count: clamped ${request.count} -> 1`);
+			else if (rounded !== request.count) canonicalAdjustments.push(`count: rounded ${request.count} -> ${rounded}`);
+			params.count = Math.max(1, rounded);
 			bindings.push({ param: "count", paths: COUNT_FIELDS, label: "count" });
 		} else {
 			canonicalAdjustments.push("ignored count: not supported by this model");
@@ -1972,6 +1976,11 @@ function buildHostedInput(
 	};
 
 	switch (action) {
+		case "gen":
+		case "edit":
+			addBinding("background", ["background"], "background", request.background);
+			addBinding("quality", ["quality"], "quality", request.quality);
+			break;
 		case "removeBg":
 			addBinding("outputMask", ["output_mask"], "outputMask", request.outputMask);
 			addBinding("refineForeground", ["refine_foreground"], "refineForeground", request.refineForeground);
@@ -2073,6 +2082,8 @@ function buildHostedInput(
 		["steps", request.steps, "steps"],
 		["strength", request.strength, "strength"],
 		["count", request.count, "count"],
+		["background", request.background, "background"],
+		["quality", request.quality, "quality"],
 		["aspectRatio", request.aspectRatio, "aspectRatio"],
 		["resolution", request.resolution, "resolution"],
 		["size", request.size, "size"],
@@ -2112,6 +2123,9 @@ function buildHostedInput(
 	}
 
 	const bound = bindForm(schema, params, bindings, request.extra);
+	if (request.background === "transparent" && bound.input.background !== "transparent") {
+		throw new ToolError(`Image model ${entry.id} does not support transparent backgrounds.`);
+	}
 	const combined: string[] = [];
 	const seen = new Set<string>();
 	for (const message of [...canonicalAdjustments, ...bound.adjustments]) {
@@ -2147,6 +2161,13 @@ async function runRoleBasedImage(
 
 	if (action === "edit" && (!request.prompt || request.prompt.trim() === "")) {
 		throw new ToolError("media.image.edit requires a prompt when using a role-based image model.");
+	}
+	const { background, quality } = request;
+	if (background !== undefined && background !== "transparent" && background !== "opaque" && background !== "auto") {
+		throw new ToolError("background must be transparent, opaque or auto.");
+	}
+	if (quality !== undefined && quality !== "low" && quality !== "medium" && quality !== "high") {
+		throw new ToolError("quality must be low, medium or high.");
 	}
 
 	const unsupported: Array<[unknown, string]> = [
@@ -2189,8 +2210,10 @@ async function runRoleBasedImage(
 
 	let imageSize: string | undefined;
 	if (request.size !== undefined) {
-		const dims = parseWxH(request.size);
-		if (dims) imageSize = `${dims.width}x${dims.height}`;
+		if (request.size === "landscape") imageSize = "1536x1024";
+		else if (request.size === "portrait") imageSize = "1024x1536";
+		else if (request.size === "square") imageSize = "1024x1024";
+		else if (parseWxH(request.size)) imageSize = request.size;
 		else adjustments.push(`ignored size: ${request.size} is not supported by role-based image models`);
 	}
 
@@ -2215,30 +2238,15 @@ async function runRoleBasedImage(
 		...(request.model !== undefined && { model: request.model }),
 		...(request.outputPath !== undefined && { output_path: request.outputPath }),
 		...(request.count !== undefined && { count: request.count }),
+		background,
+		quality,
 		...(request.outputFormat !== undefined && { output_format: request.outputFormat }),
 		call_id: callId,
 	};
 
 	const outcome = await generateImageMedia(params, ctx, signal);
 	const details = outcome.details;
-	const files: MediaFile[] = [];
-	for (const [index, filePath] of details.imagePaths.entries()) {
-		let size = 0;
-		try {
-			size = (await fs.stat(filePath)).size;
-		} catch {
-			// The file is already reported by path; a vanished temp file still surfaces in imagePaths.
-		}
-		const meta = await readImageMetadata(filePath).catch(() => null);
-		files.push({
-			path: filePath,
-			size,
-			...(meta?.mimeType !== undefined && { contentType: meta.mimeType }),
-			field: `images[${index}]`,
-			...(meta?.width !== undefined && { width: meta.width }),
-			...(meta?.height !== undefined && { height: meta.height }),
-		});
-	}
+	const files = details.files;
 
 	const combined: string[] = [];
 	const seen = new Set<string>();
@@ -2259,6 +2267,7 @@ async function runRoleBasedImage(
 		...(details.responseText !== undefined && { text: details.responseText }),
 		...(combined.length > 0 && { adjustments: combined }),
 		...(details.usage !== undefined && { usage: details.usage }),
+		...(details.failures && { failures: details.failures }),
 	};
 	return {
 		content: [{ type: "text", text }, ...(await inlineImages(files))],
@@ -2494,6 +2503,11 @@ export async function runMediaImageAction(
 		activeRequest = routeEditWithMask(request);
 	}
 	validateCoreInputs(activeAction, activeRequest);
+	if (activeRequest.background === "transparent") {
+		const format = activeRequest.outputFormat ?? outputPathRasterFormat(activeRequest.outputPath);
+		if (format === "jpg" || format === "jpeg")
+			throw new ToolError("JPEG cannot preserve transparency; choose PNG or WebP.");
+	}
 
 	const hostedImage = available.kinds.includes("image");
 	const specialized = activeAction !== "gen" && activeAction !== "edit";

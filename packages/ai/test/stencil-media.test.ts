@@ -107,6 +107,44 @@ describe("fal models over Stencil Cloud", () => {
 		expect(cloud.seen).toHaveLength(2);
 	});
 
+	it("surfaces a still-billable fal edit over an earlier batch error without rotating logins or replaying it", async () => {
+		const model = falModel("openai-images", "fal/openai/gpt-image-2", "https://cloud.example.test");
+		const seen: { url: string; body: unknown }[] = [];
+		const edit = generateImage(
+			model,
+			{
+				prompt: "paint",
+				imageSize: "1200x800",
+				count: 2,
+				inputImages: [{ data: "aW1hZ2U=", mimeType: "image/png" }],
+			},
+			{
+				sessionId: options.sessionId,
+				apiKey: ({ error }) => (error ? "sibling" : options.apiKey),
+				fetch: async (input, init) => {
+					seen.push({ url: String(input), body: JSON.parse(String(init?.body)) });
+					if (seen.length === 1) return new Response("unavailable", { status: 503 });
+					// An ordinary 403 rotates credentials; a job with uncertain billing must not.
+					return Response.json({ error: { type: "billing_outcome_unknown", jobId: "job_2" } }, { status: 403 });
+				},
+			},
+		);
+		await expect(edit).rejects.toBeInstanceOf(MediaJobUnsettledError);
+		await expect(edit).rejects.toMatchObject({ code: "billing_outcome_unknown", jobId: "job_2" });
+		const request = {
+			url: "https://cloud.example.test/v1/images/edits",
+			body: {
+				model: model.id,
+				prompt: "paint",
+				n: 1,
+				response_format: "b64_json",
+				size: "1200x800",
+				images: [{ image_url: "data:image/png;base64,aW1hZ2U=" }],
+			},
+		};
+		expect(seen).toEqual([request, request]);
+	});
+
 	it("treats a video submit of unknown billing outcome as unsettled", async () => {
 		const cloud = serve(() =>
 			Response.json({ error: { type: "billing_outcome_unknown", message: "unknown" } }, { status: 503 }),
