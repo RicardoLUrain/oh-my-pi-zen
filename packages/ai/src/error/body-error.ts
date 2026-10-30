@@ -40,6 +40,7 @@
  * text pattern is not required to match, so the retry decision is stated rather
  * than hoped for.
  */
+import { isRecord } from "@oh-my-pi/pi-utils";
 import { ProviderHttpError } from "./classes";
 import { attach, create, Flag } from "./flags";
 import { isOpaqueStatusBody } from "./rate-limit";
@@ -173,6 +174,29 @@ interface InBandSignal {
 	detail?: string;
 }
 
+function nestedErrorRecord(value: unknown): Record<string, unknown> | undefined {
+	if (!isRecord(value)) return undefined;
+	// Azure-compatible gates double-wrap. Bound the walk even for malformed payloads.
+	let error = value;
+	for (let depth = 0; depth < 2 && isRecord(error.error); depth++) error = error.error;
+	return error;
+}
+
+/** An untyped progress frame can carry an empty `error` slot without signalling a failure. */
+export function hasInBandErrorPayload(frame: unknown): boolean {
+	if (!isRecord(frame)) return false;
+	if (typeof frame.error === "string") return frame.error.trim().length > 0;
+	const error = nestedErrorRecord(frame.error);
+	if (!error) return false;
+	return (
+		(typeof error.message === "string" && error.message.trim().length > 0) ||
+		(typeof error.type === "string" && error.type.trim().length > 0) ||
+		(typeof error.code === "string" && error.code.trim().length > 0) ||
+		(typeof error.code === "number" && error.code !== 0) ||
+		(readStatusField(error.status) ?? 0) >= 400
+	);
+}
+
 /**
  * Pull the failure signal out of an OpenAI-wire frame. Accepts the nested
  * `{ error: { code, type, status, message } }` shape, the `response.error`
@@ -189,17 +213,7 @@ function readInBandSignal(frame: unknown): InBandSignal | undefined {
 	if (typeof frame !== "object" || frame === null || Array.isArray(frame)) return undefined;
 	const root = frame as Record<string, unknown>;
 	const nested = root.error ?? (root.response as Record<string, unknown> | undefined)?.error;
-	// Azure-compatible gates double-wrap (`{ error: { error: { code, message } } }`).
-	// Walk at most two levels so a deep payload cannot extend the parse.
-	let error: Record<string, unknown> | undefined;
-	if (typeof nested === "object" && nested !== null) {
-		error = nested as Record<string, unknown>;
-		for (let depth = 0; depth < 2; depth++) {
-			const inner = error.error;
-			if (typeof inner !== "object" || inner === null) break;
-			error = inner as Record<string, unknown>;
-		}
-	}
+	const error = nestedErrorRecord(nested);
 	const code = normalizeCodeToken(error?.code ?? root.code) ?? normalizeCodeToken(error?.type ?? root.type);
 	if (code !== undefined && NON_RETRYABLE_CODE_PATTERN.test(code)) return undefined;
 	// A flat retryable code/type is itself an in-band failure: Responses-API
