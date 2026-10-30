@@ -40,6 +40,7 @@ import { hasWaitTool } from "../tools/wait";
 import { IrcBus } from "../irc/bus";
 import { isSessionIrcEnabled } from "../irc/messaging";
 import { isReadOnlyAgent } from "./read-only-policy";
+import { invalidTaskOption, taskPlaceholderCopy } from "./arguments";
 import { formatTaskResultSummary } from "./result-summary";
 import { isScoutSpawnable, resolveSpawnPolicy } from "./spawn-policy";
 import { type AgentDefinition, canSpawnAtDepth, getTaskSchema, type TaskToolSchemaInstance } from "./types";
@@ -293,6 +294,14 @@ function validateShapeParams(batchEnabled: boolean, params: TaskParams): string 
 	if (batchEnabled && params.tasks !== undefined && params.model !== undefined) {
 		return "Top-level `model` is not part of the batch shape. Set `tasks[].model` instead.";
 	}
+	if (
+		batchEnabled &&
+		params.tasks !== undefined &&
+		params.isolated !== undefined &&
+		typeof params.isolated !== "boolean"
+	) {
+		return "The call requires a boolean for `isolated`.";
+	}
 	if (!batchEnabled) {
 		const disallowed = (["tasks", "context"] as const).filter(field => params[field] !== undefined);
 		if (disallowed.length > 0) {
@@ -333,6 +342,10 @@ function validateWake(wake: TaskParams["wake"], label: string): string | undefin
 function validateTaskInput(item: TaskItem | undefined, label: string, stepsEnabled: boolean): string | undefined {
 	if (item?.task !== undefined && item.steps !== undefined) {
 		return `${label} takes \`task\` or \`steps\`, not both.`;
+	}
+	if (item) {
+		const error = invalidTaskOption(item, label);
+		if (error) return error;
 	}
 	if (item?.steps !== undefined) {
 		const { steps } = item;
@@ -479,13 +492,12 @@ interface SpawnPlan {
 
 /** A present but blank `model` (see {@link normalizeModelSelector}): "use the agent's routing", not a selector. */
 function isEmptyModelPlaceholder(model: unknown): boolean {
-	return model !== undefined && normalizeModelSelector(model) === undefined;
+	return model === null || (model !== undefined && normalizeModelSelector(model) === undefined);
 }
 
 /**
- * Drop empty `model` placeholders from the call and its batch items so they
- * route like an omitted model. Copy-on-write: the submitted arguments are
- * never mutated, and the same reference is returned when nothing changed.
+ * Drop empty `model` placeholders and any remaining optional placeholders in
+ * the same copy-on-write pass. Never mutate the submitted arguments.
  */
 function normalizeTaskModelPlaceholders(params: TaskParams): TaskParams {
 	const originalTasks = params.tasks;
@@ -493,16 +505,21 @@ function normalizeTaskModelPlaceholders(params: TaskParams): TaskParams {
 	if (Array.isArray(originalTasks)) {
 		for (let i = 0; i < originalTasks.length; i++) {
 			const item = originalTasks[i];
-			if (!isRecord(item) || !isEmptyModelPlaceholder(item.model)) continue;
+			if (!isRecord(item)) continue;
+			let copy = taskPlaceholderCopy(item, "item");
+			if (isEmptyModelPlaceholder(item.model)) {
+				copy ??= { ...item };
+				delete copy.model;
+			}
+			if (!copy) continue;
 			normalizedTasks ??= originalTasks.slice();
-			const copy = { ...item };
-			delete copy.model;
 			normalizedTasks[i] = copy;
 		}
 	}
 	const emptyRootModel = isEmptyModelPlaceholder(params.model);
-	if (!emptyRootModel && !normalizedTasks) return params;
-	const copy = { ...params };
+	let copy = taskPlaceholderCopy(params, originalTasks === undefined ? "flat" : "batch");
+	if (!emptyRootModel && !normalizedTasks) return copy ?? params;
+	copy ??= { ...params };
 	if (emptyRootModel) delete copy.model;
 	if (normalizedTasks) copy.tasks = normalizedTasks;
 	return copy;
@@ -520,7 +537,8 @@ function planSpawns(
 	defaultAgent: string,
 	settings: Settings,
 ): SpawnPlan | string {
-	const params = normalizeTaskModelPlaceholders(repairTaskParams(rawParams as TaskParams));
+	if (!isRecord(rawParams)) return "Expected an object of task arguments.";
+	const params = normalizeTaskModelPlaceholders(repairTaskParams(rawParams));
 	const error =
 		validateShapeParams(batchEnabled, params) ?? validateSpawnParams(params, batchEnabled, stepsEnabled, settings);
 	if (error) return error;
