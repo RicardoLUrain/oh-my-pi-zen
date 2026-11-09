@@ -52,6 +52,24 @@ function prelude(available: MediaAvailability) {
 	});
 }
 
+it("shows image controls from JS and Python without logging private edit references", () => {
+	const { status, describeCall } = prelude({ ...EMPTY, image: "default" });
+	const gen = {
+		op: "image.gen",
+		args: ["lake", { size: "portrait", count: 2, background: "transparent", quality: "high" }],
+	};
+	expect(status?.(gen, { content: [] })).toContain('"lake", portrait, ×2, transparent, high');
+	const edit = {
+		op: "image.edit",
+		args: ["data:image/png;base64,cHJpdmF0ZQ==", "add an otter"],
+		kwargs: { references: [{ path: "private.png" }], image_size: "1536x1024", quality: "medium" },
+	};
+	const detail = status?.(edit, { content: [] });
+	expect(detail).toContain('"add an otter", 2 refs, 1536x1024, medium');
+	for (const text of [detail, describeCall?.(edit, undefined).call])
+		expect(text).not.toMatch(/data:|cHJpdmF0ZQ|private\.png/);
+});
+
 describe("media guide", () => {
 	it("publishes only the methods supported by the session", () => {
 		const methods = prelude({ ...EMPTY, image: "explicit", speechStt: ["local-inference"], openrouterVideo: true });

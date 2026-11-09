@@ -86,14 +86,28 @@ const art = {
 	args: { subject: "alpine lake" },
 	inner: { images: [image] },
 };
+const editImage = {
+	...art,
+	tool: "generate_image",
+	args: {
+		prompt: "add an otter",
+		size: "landscape",
+		background: "transparent",
+		quality: "high",
+		count: 2,
+		input: [{ path: "/home/artist/lake.png" }],
+	},
+};
 const proposal = { sourceToolName: "ast_edit", label: "ast_edit: edit foo.ts" };
 
 it("renders execute records as separate bash child cards, but prints a help record inline", () => {
 	const resolve = { tool: "resolve", mode: "execute", exitCode: 0, inner: { ...proposal, action: "apply" } };
 	const help = { tool: "propose", mode: "help", exitCode: 0 };
-	const html = render("bash", { result: result({ toolCommands: [art, resolve, help] }) });
-	for (const name of ["bash", "generate_media", "resolve"]) expect(html).toContain(`class="tv-name">${name}<`);
+	const html = render("bash", { result: result({ toolCommands: [art, editImage, resolve, help] }) });
+	for (const name of ["bash", "generate_media", "generate_image", "resolve"])
+		expect(html).toContain(`class="tv-name">${name}<`);
 	expect(html).toContain("alpine lake");
+	for (const value of ["add an otter", "landscape", "×2"]) expect(html).toContain(value);
 	expect(html).toContain("tv-badge--ok");
 	expect(html).toContain("propose --help");
 	expect(html).not.toContain('class="tv-name">propose<');
@@ -109,6 +123,64 @@ it("ignores stray command records on non-bash cards", () => {
 	expect(html).not.toContain("generate_media");
 	expect(html).not.toContain("alpine lake");
 	expect(html).not.toContain("data:image/png;base64");
+});
+
+it("shows saved image controls and references alongside thumbnails and the returned quality", () => {
+	const html = render(editImage.tool, {
+		args: editImage.args,
+		result: result({ ...editImage.inner, imagePaths: ["/home/artist/out.png"] }, "out.png (quality medium)"),
+	});
+	for (const value of ["transparent", "high", "~/lake.png", "~/out.png", "quality medium"])
+		expect(html).toContain(value);
+	expect(html).toContain('src="data:image/png;base64,aW1hZ2U="');
+});
+
+it("keeps structured image edits distinct from speech and never prints base64 reference bytes", () => {
+	const html = render("generate_media", {
+		args: {
+			subject: "a postcard",
+			text: "Greetings",
+			aspect_ratio: "3:2",
+			image_size: "1536x1024",
+			changes: ["tint blue"],
+			images: [{ data: "cmVmZXJlbmNl", mime_type: "image/webp" }],
+		},
+		result: { content: [{ type: "image", ...image }], details: { files: [{ path: "/home/artist/card.png" }] } },
+	});
+	for (const value of [
+		"Greetings",
+		"3:2",
+		"1536x1024",
+		"edit ×1",
+		"tint blue",
+		"base64 image (image/webp)",
+		"~/card.png",
+	])
+		expect(html).toContain(value);
+	expect(html).not.toContain("cmVmZXJlbmNl");
+	expect(html).toContain('src="data:image/png;base64,aW1hZ2U="');
+	expect(render("generate_media", { args: { text: "speak this", voice: "narrator" } })).toContain("narrator");
+});
+
+it("shows resolved image calls from a silent eval cell without exposing unrelated status events", () => {
+	const code = "await renderPair()";
+	const statusEvents = [
+		{ op: "media", detail: 'media.image.gen("lake", portrait, ×2, transparent, high)' },
+		{ op: "media", detail: 'media.image.edit("add an otter", 2 refs, 1536x1024, opaque, medium)' },
+		{ op: "media", detail: 'media.speech.speak("unrelated speech")' },
+		{ op: "log", detail: 'media.image.gen("unrelated log")' },
+	];
+	const html = render("eval", {
+		args: { language: "js", code },
+		result: {
+			content: [{ type: "image", ...image }],
+			details: { cells: [{ index: 0, code, status: "complete", output: "", statusEvents }] },
+		},
+	});
+	for (const value of ["lake", "portrait, ×2, transparent, high", "add an otter", "2 refs, 1536x1024, opaque, medium"])
+		expect(html).toContain(value);
+	expect(html).not.toContain("unrelated");
+	expect(html).toContain('src="data:image/png;base64,aW1hZ2U="');
 });
 
 it("renders image records, a saved generate_image one included, and a propose record's plan path", () => {
