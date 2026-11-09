@@ -1,5 +1,5 @@
 /**
- * `generate_media` — an image request's structured prompt plus the produced image(s); speech requests and
+ * `generate_media` — an image prompt, controls and produced image(s); speech requests and
  * calls on hosted models (`op` run, models, …) use the generic view. Also draws `generate_image` calls from
  * saved sessions, whose images travel in `details.images` and are merged into the result before thumbnailing.
  */
@@ -7,7 +7,7 @@ import type { ReactNode } from "react";
 import { genericRenderer } from "../generic";
 import { Badge, Badges, InvalidArg, Kv, KvGrid, Note, PathText, ResultImages, ResultText, Row } from "../parts";
 import type { ToolRenderer, ToolRenderProps, ToolResultBlock, ToolResultLike } from "../types";
-import { detailsRecord, isRecord, normalizeWs, resultImagesOf, str, truncate } from "../util";
+import { detailsRecord, isRecord, normalizeWs, num, str, truncate } from "../util";
 
 /** Result with `details.images` (`{data, mimeType}[]`) appended as image blocks. */
 function withDetailImages(result: ToolResultLike | undefined): ToolResultLike | undefined {
@@ -25,29 +25,40 @@ function withDetailImages(result: ToolResultLike | undefined): ToolResultLike | 
 
 /** Whether a call requests an image. A tool with a single operation has no `op`: a speech request then has `text` alone. */
 function isImageCall(args: Record<string, unknown>): boolean {
-	return args.op === undefined ? args.subject !== undefined || args.text === undefined : args.op === "image";
+	return args.op === undefined
+		? args.prompt !== undefined || args.subject !== undefined || args.text === undefined
+		: args.op === "image";
 }
 
 function Summary(props: ToolRenderProps): ReactNode {
 	const { args } = props;
 	if (!isImageCall(args)) return <genericRenderer.Summary {...props} />;
-	const subject = str(args.subject);
+	const promptKey = args.prompt === undefined ? "subject" : "prompt";
+	const prompt = str(args[promptKey]);
+	const size = str(args.size) ?? str(args.image_size);
+	const count = num(args.count);
 	const aspect = str(args.aspect_ratio);
 	const changes = Array.isArray(args.changes) ? args.changes.length : 0;
 	return (
 		<>
-			{subject ? (
-				<span>{truncate(normalizeWs(subject), 80)}</span>
+			{prompt ? (
+				<span>{truncate(normalizeWs(prompt), 80)}</span>
 			) : (
-				args.subject !== undefined && <InvalidArg what="subject" />
+				args[promptKey] !== undefined && <InvalidArg what={promptKey} />
 			)}{" "}
 			{aspect && <Badge>{aspect}</Badge>}
+			{size && <Badge>{size}</Badge>}
+			{count !== null && <Badge tone="accent">×{count}</Badge>}
 			{changes > 0 && <Badge tone="accent">edit ×{changes}</Badge>}
 		</>
 	);
 }
 
 const PROMPT_FIELDS = [
+	["prompt", "prompt"],
+	["size", "size"],
+	["background", "background"],
+	["quality", "quality"],
 	["subject", "subject"],
 	["action", "action"],
 	["scene", "scene"],
@@ -71,13 +82,13 @@ function Body(props: ToolRenderProps): ReactNode {
 	const model = str(details?.model);
 	const revised = str(details?.revisedPrompt);
 	const paths: string[] = [];
-	if (details && Array.isArray(details.imagePaths)) {
-		for (const p of details.imagePaths) {
-			if (typeof p === "string") paths.push(p);
+	const files = details?.files ?? details?.imagePaths;
+	if (Array.isArray(files)) {
+		for (const file of files) {
+			const path = isRecord(file) ? str(file.path) : str(file);
+			if (path) paths.push(path);
 		}
 	}
-	const merged = withDetailImages(result);
-	const hasImages = resultImagesOf(merged).length > 0;
 	return (
 		<>
 			<KvGrid>
@@ -89,6 +100,7 @@ function Body(props: ToolRenderProps): ReactNode {
 						</Kv>
 					);
 				})}
+				<Kv k="count">{num(args.count)}</Kv>
 			</KvGrid>
 			{changes && changes.length > 0 && (
 				<div className="tv-list">
@@ -110,8 +122,10 @@ function Body(props: ToolRenderProps): ReactNode {
 									<InvalidArg what="input" />
 								) : path ? (
 									<PathText path={path} />
-								) : (
+								) : typeof input.data === "string" || mime ? (
 									`base64 image${mime ? ` (${mime})` : ""}`
+								) : (
+									<InvalidArg what="path" />
 								)}
 							</Row>
 						);
@@ -120,7 +134,7 @@ function Body(props: ToolRenderProps): ReactNode {
 			)}
 			{(provider || model) && <Badges items={[provider, model]} />}
 			{revised && <Note>revised: {truncate(revised, 400)}</Note>}
-			<ResultImages result={merged} />
+			<ResultImages result={withDetailImages(result)} />
 			{paths.length > 0 && (
 				<div className="tv-list">
 					{paths.map((p, i) => (
@@ -130,7 +144,7 @@ function Body(props: ToolRenderProps): ReactNode {
 					))}
 				</div>
 			)}
-			{!hasImages && <ResultText result={result} maxLines={8} />}
+			<ResultText result={result} maxLines={8} />
 		</>
 	);
 }
