@@ -246,11 +246,42 @@ function describeCall(parameters: unknown): string {
 	if (!isRecord(parameters) || typeof parameters.op !== "string") return "media";
 	const method = methods.get(parameters.op);
 	if (!method) return "media";
+	// The first edit argument can be a data URI or signed URL. Never echo it into the call log.
+	if (parameters.op === "image.edit") return "media.image.edit()";
 	const first = Array.isArray(parameters.args) ? parameters.args[0] : undefined;
 	const named = isRecord(first) ? first : parameters.kwargs;
 	const value = typeof first === "string" ? first : isRecord(named) ? named[method.positions[0]!] : undefined;
 	const argument = typeof value === "string" ? JSON.stringify(truncate(value, 60)) : "";
 	return `media.${parameters.op}(${argument})`;
+}
+
+/** A successful image call has already passed argument binding. Show controls, not raw inputs. */
+function mediaStatus(parameters: unknown): string {
+	if (
+		!isRecord(parameters) ||
+		(parameters.op !== "image.gen" && parameters.op !== "image.edit") ||
+		!Array.isArray(parameters.args)
+	) {
+		return describeCall(parameters);
+	}
+	const { op, args, kwargs } = parameters;
+	const params = bindArguments(op, methods.get(op)!, args, isRecord(kwargs) ? kwargs : {});
+	const parts: string[] = [];
+	const text = params.prompt ?? params.subject;
+	if (typeof text === "string") parts.push(JSON.stringify(truncate(text.replace(/\s+/g, " "), 60)));
+	if (op === "image.edit") {
+		const count = (value: unknown): number =>
+			Array.isArray(value) ? value.reduce<number>((n, item) => n + count(item), 0) : value == null ? 0 : 1;
+		const refs = count(params.images ?? params.image ?? params.input) + count(params.references ?? params.refs);
+		if (refs) parts.push(`${refs} ref${refs === 1 ? "" : "s"}`);
+	}
+	const size = params.size ?? params.imageSize ?? params.aspectRatio;
+	if (typeof size === "string" && /^(?:square|portrait|landscape|\d{1,6}[x×:]\d{1,6})$/i.test(size)) parts.push(size);
+	if (typeof params.count === "number") parts.push(`×${params.count}`);
+	for (const value of [params.background, params.quality]) {
+		if (typeof value === "string" && /^[a-z0-9_-]{1,24}$/i.test(value)) parts.push(value);
+	}
+	return `media.${op}(${parts.join(", ")})`;
 }
 
 /** Install only runnable methods and recheck permissions even for functions captured before a logout. */
@@ -321,7 +352,7 @@ export function createMediaPrelude(host: MediaPreludeHost): HostEvalPreludeDefin
 			if (!silent || result.isError) return result;
 			return { ...result, content: result.content.filter(part => part.type !== "text") };
 		},
-		status: describeCall,
+		status: mediaStatus,
 		describeCall: parameters => ({ call: describeCall(parameters) }),
 	};
 }

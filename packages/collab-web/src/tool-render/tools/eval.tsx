@@ -302,6 +302,7 @@ interface DetailCell {
 	durationMs: number | null;
 	exitCode: number | null;
 	views: EvalViewEntry[];
+	statusEvents: unknown[] | undefined;
 }
 
 interface EvalTableColumn {
@@ -401,6 +402,19 @@ function ViewBlock({ view }: { view: EvalView }): ReactNode {
 	}
 }
 
+/** The media prelude reports the resolved request even when the cell uses variables or suppresses output. */
+function ImageCalls({ events }: { events: unknown[] }): ReactNode {
+	let text = "";
+	for (const event of events) {
+		if (!isRecord(event) || event.op !== "media") continue;
+		const detail = str(event.detail);
+		if (detail?.startsWith("media.image.gen(") || detail?.startsWith("media.image.edit(")) {
+			text += text ? `\n${detail}` : detail;
+		}
+	}
+	return text ? <Output text={text} bare /> : null;
+}
+
 function CellOutput({ cell }: { cell: DetailCell }): ReactNode {
 	const error = cell.status === "error";
 	const parts = splitAroundViews(cell.output, cell.views);
@@ -431,6 +445,7 @@ function detailCellsOf(details: Record<string, unknown> | null): DetailCell[] {
 			durationMs: num(item.durationMs),
 			exitCode: num(item.exitCode),
 			views: viewsOf(item.views),
+			statusEvents: Array.isArray(item.statusEvents) ? item.statusEvents : undefined,
 		});
 	}
 	return out;
@@ -494,6 +509,7 @@ function Body({ name, args, result }: ToolRenderProps): ReactNode {
 					return (
 						<div className="tv-cell" key={`c${i}`}>
 							<CodeBlock code={cell.code} lang={HLJS_LANG[cell.lang] ?? null} title={titleParts.join(" · ")} />
+							{dc?.statusEvents && <ImageCalls events={dc.statusEvents} />}
 							{dc && dc.output !== "" && <CellOutput cell={dc} />}
 						</div>
 					);
