@@ -10,6 +10,7 @@ import {
 	getModelMatchPreferences,
 	type ResolveCliModelResult,
 	resolveCliModel,
+	resolveModelRoleValue,
 	splitCliModelSpeed,
 } from "../config/model-resolver";
 import {
@@ -19,19 +20,21 @@ import {
 	realizesServiceTierSetting,
 } from "../config/service-tier";
 import type { Settings } from "../config/settings";
+import { hasSessionModelPresetEdits, type SessionModelPreset } from "../config/model-settings";
 import {
 	applyModelPreset,
 	deleteModelPreset,
-	findActiveModelPreset,
 	formatModelPresetSwitch,
 	getModelPresetNames,
 	isValidModelPresetName,
 	type ModelPresetSession,
 	saveSessionModelPreset,
+	sessionModelPresetThinkingLevel,
 } from "../config/model-presets";
 import { describeLoopCondition } from "../modes/loop-condition";
 import { describeLoopLimitRuntime } from "../modes/loop-limit";
 import type { InteractiveModeContext } from "../modes/types";
+import type { ExtensionUISelectItem } from "../extensibility/extensions/types";
 import ratchetKickoffPrompt from "../prompts/ratchet-kickoff.md" with { type: "text" };
 import type { AgentSession } from "../session/agent-session";
 import { isLocalAgentSession } from "../session/agent-session-handle";
@@ -747,17 +750,21 @@ export const BUILTIN_MODE_SLASH_COMMANDS: ReadonlyArray<SlashCommandSpec> = [
 					ctx.showStatus(NO_PRESETS_MESSAGE);
 					return;
 				}
-				const active = findActiveModelPreset(ctx.settings);
+				const preset = ctx.settings.sessionModelPreset;
+				const current = preset && names.includes(preset.preset) ? preset : undefined;
+				const marker =
+					current && (presetDrifted(ctx.settings, ctx.session, current) ? "Current (modified)" : "Current");
+				const options: ExtensionUISelectItem[] = names.map(name => ({
+					label: name,
+					description: name === current?.preset ? marker : undefined,
+				}));
 				// Preset names never hold spaces or parentheses, so this entry cannot collide with one.
-				const options = ctx.settings.sessionModelPreset ? [...names, NO_PRESET_OPTION] : names;
+				if (preset) options.push(NO_PRESET_OPTION);
 				// Opens on the preset in use; typing filters, as in the other pickers.
 				const picked = await ctx.showHookSelector(
-					"Switch to model preset",
+					current ? "Switch to model preset" : "Switch to model preset (current: custom)",
 					options,
-					{
-						initialIndex: active === undefined ? undefined : Math.max(0, names.indexOf(active)),
-						searchable: true,
-					},
+					{ initialIndex: current ? names.indexOf(current.preset) : undefined, searchable: true },
 					{ kind: "user" },
 				);
 				if (picked === undefined) return;
@@ -875,6 +882,19 @@ function formatSamplingParameter(name: string, value: number | undefined): strin
 
 const NO_PRESETS_MESSAGE = "No model presets saved. Use /modelpreset save <name> to create one.";
 const NO_PRESET_OPTION = "(no preset: configured role models)";
+
+/**
+ * Whether the session has moved off its preset: role edits of its own, or a live model or
+ * thinking level other than the one its default role resolves to.
+ */
+function presetDrifted(settings: Settings, session: AgentSession, preset: SessionModelPreset): boolean {
+	if (hasSessionModelPresetEdits(preset)) return true;
+	const resolved = resolveModelRoleValue(settings.getModelRole("default"), session.getAvailableModels(), { settings });
+	const live = session.model;
+	if (resolved.model && (resolved.model.id !== live?.id || resolved.model.provider !== live?.provider)) return true;
+	const thinking = resolved.explicitThinkingLevel ? resolved.thinkingLevel : sessionModelPresetThinkingLevel(settings);
+	return thinking !== undefined && thinking !== session.configuredThinkingLevel();
+}
 
 interface PresetsCommandOutcome {
 	message: string;
