@@ -1,6 +1,6 @@
 import { type Api, type AuthStorage, type Model, withAuth } from "@oh-my-pi/pi-ai";
 import { applySessionHeader } from "@oh-my-pi/pi-ai/providers/inference-headers";
-import { asRecord } from "@oh-my-pi/pi-utils";
+import { asRecord, readSseJson } from "@oh-my-pi/pi-utils";
 import { isSettingsInitialized, settings } from "../../../config/settings";
 import { cfgProvidersOpenaiExternalWebAccess } from "../../../session/settings";
 import {
@@ -53,6 +53,7 @@ function buildRequestBody(params: SearchParams): Record<string, unknown> {
 		tool_choice: acceptsNamedToolChoice(params.model) ? { type: "web_search" } : "required",
 		include: ["web_search_call.action.sources"],
 		store: false,
+		stream: true,
 	};
 	// Effort follows the web role's level; `mode` is the catalog pro alias. The
 	// fields are independent, and undefined members drop out of the JSON body.
@@ -71,14 +72,8 @@ function responsesEndpoint(baseUrl: string): string {
  * Structured fields from an OpenAI error body. The free-form `message` is
  * dropped because OpenAI echoes (masked) API keys in 401 messages.
  */
-function errorDetail(bodyText: string): string {
-	let parsed: unknown;
-	try {
-		parsed = JSON.parse(bodyText);
-	} catch {
-		return "";
-	}
-	const error = asRecord(asRecord(parsed)?.error);
+function errorDetail(rawError: unknown): string {
+	const error = asRecord(rawError);
 	if (!error) return "";
 	const fields = (["type", "code", "param"] as const).flatMap(field => {
 		const value = error[field];
@@ -87,7 +82,7 @@ function errorDetail(bodyText: string): string {
 	return fields.length > 0 ? `: ${fields.join(", ")}` : "";
 }
 
-function httpError(status: number, bodyText: string): SearchProviderError {
+function httpError(status: number, error: unknown): SearchProviderError {
 	const messages: Record<number, string> = {
 		400: "OpenAI Responses API rejected the request (400)",
 		401: "OpenAI API key was rejected (401)",
@@ -96,18 +91,140 @@ function httpError(status: number, bodyText: string): SearchProviderError {
 		429: "OpenAI API rate limit reached (429)",
 	};
 	const base = messages[status] ?? `OpenAI Responses API request failed (${status})`;
-	return new SearchProviderError("openai", `${base}${errorDetail(bodyText)}`, status);
+	return new SearchProviderError("openai", `${base}${errorDetail(error)}`, status);
 }
 
-function readResponse(payload: unknown, modelId: string, resultLimit: number): SearchResponse {
+/** Only a pre-execution schema refusal is safe to replay on this billed endpoint. */
+function rejectsStream(status: number, body: Record<string, unknown> | null): boolean {
+	if ((status !== 400 && status !== 422) || !body) return false;
+	if (
+		body.object === "response" ||
+		body.id ||
+		body.response ||
+		body.output ||
+		body.usage ||
+		typeof body.status === "string"
+	)
+		return false;
+	if (status === 422 && Array.isArray(body.detail) && body.detail.length === 1) {
+		const issue = asRecord(body.detail[0]);
+		const path = issue?.loc;
+		return (
+			issue?.type === "extra_forbidden" &&
+			Array.isArray(path) &&
+			path.length === 2 &&
+			path[0] === "body" &&
+			path[1] === "stream"
+		);
+	}
+	const error = asRecord(body.error);
+	if (!error || (error.param != null && error.param !== "stream")) return false;
+	const code = error.code ?? error.type;
+	const unsupported =
+		code === "unsupported_parameter" || code === "unknown_parameter" || code === "unrecognized_parameter";
+	if (unsupported && error.param === "stream") return true;
+	if (!unsupported && code != null && code !== "invalid_request_error" && code !== "invalid_request_body")
+		return false;
+	const message = typeof error.message === "string" ? error.message.trim() : "";
+	return (
+		/^(?:unsupported|unknown|unrecognized|unexpected) (?:request )?(?:parameter|argument|field)(?: supplied)?[: ]+['"`]?stream['"`]?(?:[,: ]|\.$|$)/i.test(
+			message,
+		) ||
+		/^(?:the )?(?:parameter )?['"`]?stream(?:ing)?['"`]?(?: parameter)? (?:is )?(?:not supported|unsupported)(?: (?:by|for|with|on) this (?:model|endpoint))?[.!]?$/i.test(
+			message,
+		) ||
+		/^this (?:model|endpoint) does not support streaming[.!]?$/i.test(message)
+	);
+}
+
+interface StreamOutput {
+	created?: Record<string, unknown> | null;
+	searchCompleted?: boolean;
+	items: Record<string, unknown>[];
+	deltas: string[];
+}
+
+async function parseResponse(
+	response: Response,
+	signal: AbortSignal,
+	modelId: string,
+	resultLimit: number,
+): Promise<SearchResponse> {
+	if (!response.headers.get("content-type")?.toLowerCase().includes("text/event-stream")) {
+		let payload: unknown;
+		try {
+			payload = await response.json();
+		} catch {
+			throw new SearchProviderError("openai", "OpenAI Responses API returned invalid JSON", 502);
+		}
+		return readResponse(payload, modelId, resultLimit);
+	}
+	if (!response.body) {
+		throw new SearchProviderError("openai", "OpenAI Responses API returned an empty stream", 502);
+	}
+	const stream: StreamOutput = { items: [], deltas: [] };
+	try {
+		for await (const payload of readSseJson<unknown>(response.body, signal)) {
+			const event = asRecord(payload);
+			if (!event) {
+				throw new SearchProviderError("openai", "OpenAI Responses API returned an invalid stream event", 502);
+			}
+			if (
+				event.error ||
+				event.type === "error" ||
+				event.type === "response.failed" ||
+				event.type === "response.incomplete" ||
+				event.type === "response.cancelled" ||
+				event.type === "response.web_search_call.failed"
+			) {
+				const error = asRecord(event.response)?.error ?? event.error ?? event;
+				throw new SearchProviderError("openai", `OpenAI Responses API stream failed${errorDetail(error)}`, 502);
+			}
+			if (event.type === "response.created") {
+				stream.created = asRecord(event.response);
+			} else if (event.type === "response.web_search_call.completed") {
+				stream.searchCompleted = true;
+			} else if (event.type === "response.output_text.delta" && typeof event.delta === "string") {
+				stream.deltas.push(event.delta);
+			} else if (event.type === "response.output_item.done") {
+				const item = asRecord(event.item);
+				if (item?.type === "web_search_call" || item?.type === "message") stream.items.push(item);
+			} else if (event.type === "response.completed" || event.type === "response.done") {
+				return readResponse(event.response, modelId, resultLimit, stream);
+			}
+		}
+	} catch (error) {
+		if (error instanceof SyntaxError) {
+			throw new SearchProviderError("openai", "OpenAI Responses API returned invalid JSON in stream", 502);
+		}
+		throw error;
+	}
+	throw new SearchProviderError("openai", "OpenAI Responses API stream ended without a completed response", 502);
+}
+
+function readResponse(payload: unknown, modelId: string, resultLimit: number, stream?: StreamOutput): SearchResponse {
 	const response = asRecord(payload);
 	if (!response) {
 		throw new SearchProviderError("openai", "OpenAI Responses API returned an invalid response", 502);
 	}
+	if (response.error || (response.status !== undefined && response.status !== "completed")) {
+		throw new SearchProviderError(
+			"openai",
+			`OpenAI Responses API response did not complete successfully${errorDetail(response.error)}`,
+			502,
+		);
+	}
 
 	const output = Array.isArray(response.output) ? response.output.map(asRecord).filter(record => record !== null) : [];
-	const searchCalls = output.filter(item => item.type === "web_search_call" && item.status !== "failed");
-	if (searchCalls.length === 0) {
+	// A compact terminal may omit just the calls or just the messages. Prefer each
+	// final group over its streamed copy so neither usage nor text is counted twice.
+	const items = (type: string) => {
+		const final = output.filter(item => item.type === type);
+		return final.length > 0 || !stream ? final : stream.items.filter(item => item.type === type);
+	};
+	const calls = items("web_search_call");
+	const searchCalls = calls.filter(item => item.status === undefined || item.status === "completed");
+	if (searchCalls.length === 0 && (calls.length > 0 || !stream?.searchCompleted)) {
 		throw new SearchProviderError(
 			"openai",
 			"OpenAI returned a completion without running web search (no web_search_call); refusing to treat a non-search answer as a search result",
@@ -146,22 +263,9 @@ function readResponse(payload: unknown, modelId: string, resultLimit: number): S
 		}
 	};
 
-	const searchQueries: string[] = [];
-	const consultedSources: Array<{ url: unknown; title: unknown }> = [];
-	for (const item of searchCalls) {
-		const action = asRecord(item.action);
-		if (!action) continue;
-		if (typeof action.query === "string" && action.query.trim()) searchQueries.push(action.query.trim());
-		if (!Array.isArray(action.sources)) continue;
-		for (const rawSource of action.sources) {
-			const source = asRecord(rawSource);
-			if (source) consultedSources.push({ url: source.url, title: source.title });
-		}
-	}
-
 	const answerParts: string[] = [];
-	for (const item of output) {
-		if (item.type !== "message" || !Array.isArray(item.content)) continue;
+	for (const item of items("message")) {
+		if (!Array.isArray(item.content)) continue;
 		for (const rawPart of item.content) {
 			const part = asRecord(rawPart);
 			if (!part) continue;
@@ -189,14 +293,29 @@ function readResponse(payload: unknown, modelId: string, resultLimit: number): S
 		}
 	}
 
-	for (const source of consultedSources) addSource(source.url, source.title);
+	const searchQueries: string[] = [];
+	for (const item of searchCalls) {
+		const action = asRecord(item.action);
+		if (typeof action?.query === "string" && action.query.trim()) searchQueries.push(action.query.trim());
+		if (Array.isArray(action?.queries)) {
+			for (const query of action.queries) {
+				if (typeof query === "string" && query.trim()) searchQueries.push(query.trim());
+			}
+		}
+		for (const group of [action?.sources, item.sources, item.results]) {
+			if (!Array.isArray(group)) continue;
+			for (const rawSource of group) {
+				const source = asRecord(rawSource);
+				if (source) addSource(source.url ?? source.source_website_url, source.title ?? source.caption);
+			}
+		}
+	}
 
 	const answer =
-		answerParts.length > 0
-			? answerParts.join("\n\n")
-			: typeof response.output_text === "string"
-				? response.output_text.trim() || undefined
-				: undefined;
+		answerParts.join("\n\n") ||
+		(typeof response.output_text === "string" && response.output_text.trim()) ||
+		stream?.deltas.join("").trim() ||
+		undefined;
 	if (!answer && sources.length === 0) {
 		throw new SearchProviderError("openai", "OpenAI web search returned no answer or sources", 502);
 	}
@@ -211,6 +330,8 @@ function readResponse(payload: unknown, modelId: string, resultLimit: number): S
 	if (typeof usageRecord?.total_tokens === "number") usage.totalTokens = usageRecord.total_tokens;
 	const searchRequests = searchCalls.filter(item => asRecord(item.action)?.type === "search").length;
 	if (searchRequests > 0) usage.searchRequests = searchRequests;
+	const model = response.model ?? stream?.created?.model;
+	const requestId = response.id ?? stream?.created?.id;
 
 	return {
 		provider: "openai",
@@ -219,8 +340,8 @@ function readResponse(payload: unknown, modelId: string, resultLimit: number): S
 		citations: limitedCitations.length > 0 ? limitedCitations : undefined,
 		searchQueries: searchQueries.length > 0 ? [...new Set(searchQueries)] : undefined,
 		usage: Object.keys(usage).length > 0 ? usage : undefined,
-		model: typeof response.model === "string" ? response.model : modelId,
-		requestId: typeof response.id === "string" ? response.id : undefined,
+		model: typeof model === "string" ? model : modelId,
+		requestId: typeof requestId === "string" ? requestId : undefined,
 		authMode: "api_key",
 	};
 }
@@ -237,7 +358,7 @@ export async function searchOpenAIResponses(params: SearchParams): Promise<Searc
 	const resultLimit = clampNumResults(params.numSearchResults ?? params.limit, DEFAULT_NUM_RESULTS, MAX_NUM_RESULTS);
 	const body = buildRequestBody(params);
 	const keyOrResolver = params.modelRegistry.resolver(params.model, params.sessionId);
-	return withAuth(
+	const result = await withAuth(
 		keyOrResolver,
 		async apiKey => {
 			const configuredHeaders = await params.modelRegistry.resolveModelHeaders(params.model, params.signal);
@@ -245,26 +366,31 @@ export async function searchOpenAIResponses(params: SearchParams): Promise<Searc
 			headers.set("Authorization", `Bearer ${apiKey}`);
 			headers.set("Content-Type", "application/json");
 			applySessionHeader(headers, params.model.compat, params.sessionId);
-			const response = await (params.fetch ?? fetch)(responsesEndpoint(params.model.baseUrl), {
-				method: "POST",
-				headers,
-				body: JSON.stringify(body),
-				signal: withHardTimeout(params.signal, params.timeoutMs),
-			});
-			if (!response.ok) throw httpError(response.status, await response.text().catch(() => ""));
-			let payload: unknown;
-			try {
-				payload = await response.json();
-			} catch {
-				throw new SearchProviderError("openai", "OpenAI Responses API returned invalid JSON", 502);
+			const signal = withHardTimeout(params.signal, params.timeoutMs);
+			const url = responsesEndpoint(params.model.baseUrl);
+			for (;;) {
+				signal.throwIfAborted();
+				const response = await (params.fetch ?? fetch)(url, {
+					method: "POST",
+					headers,
+					body: JSON.stringify(body),
+					signal,
+				});
+				if (response.ok) return { response, signal };
+				const failure = asRecord(await response.json().catch(() => null));
+				if (!body.stream || !rejectsStream(response.status, failure))
+					throw httpError(response.status, failure?.error);
+				delete body.stream;
 			}
-			return readResponse(payload, params.model.id, resultLimit);
 		},
 		{
 			signal: params.signal,
 			missingKeyMessage: `OpenAI API credentials not found for selected provider "${params.model.provider}".`,
 		},
 	);
+	// Once the host accepts a billed request, even a quota-shaped stream error
+	// must not send the same search through another credential.
+	return parseResponse(result.response, result.signal, params.model.id, resultLimit);
 }
 
 /** Search provider for OpenAI's API-billed Responses web_search tool. */
