@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import { compareVersions } from "@oh-my-pi/pi-utils";
 import { buildBunInstallArgs } from "../../src/cli/update-cli";
-import { ZEN_NATIVE_TAGS, ZEN_NATIVES_PACKAGE, ZEN_PACKAGE } from "../../src/cli/zen-update";
+import { ZEN_NATIVES_PACKAGE, ZEN_PACKAGE } from "../../src/cli/zen-update";
 
 describe("zen update version ordering", () => {
 	it("orders X.Y.Z-zen.N numerically across zen counter, patch and minor", () => {
@@ -20,25 +20,24 @@ describe("zen update version ordering", () => {
 
 describe("zen bun install command", () => {
 	it("installs the agent, natives core and the platform leaf at the pinned zen version", () => {
-		for (const tag of ZEN_NATIVE_TAGS) {
+		for (const tag of ["linux-x64", "linux-arm64", "darwin-x64", "darwin-arm64", "win32-x64", "win32-arm64"]) {
 			const args = buildBunInstallArgs("18.14.0-zen.1", tag);
 			expect(args.slice(0, 2)).toEqual(["install", "-g"]);
 			expect(args.slice(-3)).toEqual([
-				"@oh-my-pi-zen/pi-coding-agent@18.14.0-zen.1",
-				"@oh-my-pi-zen/pi-natives@18.14.0-zen.1",
-				`@oh-my-pi-zen/pi-natives-${tag}@18.14.0-zen.1`,
+				"@ricardolurain/pi-coding-agent@18.14.0-zen.1",
+				"@ricardolurain/pi-natives@18.14.0-zen.1",
+				`@ricardolurain/pi-natives-${tag}@18.14.0-zen.1`,
 			]);
 		}
-		expect([...ZEN_NATIVE_TAGS].sort()).toEqual(["darwin-arm64", "linux-arm64", "linux-x64"]);
-		expect(ZEN_PACKAGE).toBe("@oh-my-pi-zen/pi-coding-agent");
-		expect(ZEN_NATIVES_PACKAGE).toBe("@oh-my-pi-zen/pi-natives");
+		expect(ZEN_PACKAGE).toBe("@ricardolurain/pi-coding-agent");
+		expect(ZEN_NATIVES_PACKAGE).toBe("@ricardolurain/pi-natives");
 	});
 
-	it("requests no leaf package on platforms zen does not publish", () => {
-		for (const tag of ["win32-x64", "darwin-x64", "linux-arm"]) {
+	it("requests no leaf package on platforms without an official native build", () => {
+		for (const tag of ["linux-arm", "android-arm64", "freebsd-x64"]) {
 			expect(buildBunInstallArgs("18.14.0-zen.1", tag).slice(-2)).toEqual([
-				"@oh-my-pi-zen/pi-coding-agent@18.14.0-zen.1",
-				"@oh-my-pi-zen/pi-natives@18.14.0-zen.1",
+				"@ricardolurain/pi-coding-agent@18.14.0-zen.1",
+				"@ricardolurain/pi-natives@18.14.0-zen.1",
 			]);
 		}
 	});
