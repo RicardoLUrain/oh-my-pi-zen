@@ -880,7 +880,7 @@ const CANONICAL_PI_SCOPE = "@oh-my-pi/pi-coding-agent".slice(0, -"/pi-coding-age
 // packages. `@oh-my-pi` is intentionally included so direct
 // canonical imports still pass through the same host-bundled package resolution
 // path instead of pulling a duplicate copy from plugin node_modules.
-const PI_SCOPE_ALIASES = ["oh-my-pi", "oh-my-pi-zen", "mariozechner", "earendil-works"] as const;
+const PI_SCOPE_ALIASES = ["oh-my-pi", "ricardolurain", "mariozechner", "earendil-works"] as const;
 
 // Internal host package basenames bundled inside the omp binary.
 const PI_PACKAGE_NAMES = [

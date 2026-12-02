@@ -16,10 +16,18 @@ export const workspacePackages = [
 	"pi-agent-core",
 	"pi-coding-agent",
 ] as const;
-export const nativeTags = ["linux-x64", "darwin-arm64", "linux-arm64"] as const;
+/** Every platform upstream publishes an official addon for; each leaf repackages that addon. */
+export const nativeTags = [
+	"linux-x64",
+	"linux-arm64",
+	"darwin-x64",
+	"darwin-arm64",
+	"win32-x64",
+	"win32-arm64",
+] as const;
 export const releaseNames = new Set<string>([
-	...workspacePackages.map(name => `@oh-my-pi-zen/${name}`),
-	...nativeTags.map(tag => `@oh-my-pi-zen/pi-natives-${tag}`),
+	...workspacePackages.map(name => `@ricardolurain/${name}`),
+	...nativeTags.map(tag => `@ricardolurain/pi-natives-${tag}`),
 ]);
 export interface Manifest {
 	name: string;
@@ -54,7 +62,7 @@ export const dependencyFields = [
 
 /** The slash boundary deliberately leaves the already-renamed scope untouched. */
 export function rewriteZenText(text: string): string {
-	return text.replaceAll("@oh-my-pi/", "@oh-my-pi-zen/");
+	return text.replaceAll("@oh-my-pi/", "@ricardolurain/");
 }
 
 export function transformManifest(manifest: Manifest, version: string, catalog: Record<string, string>): Manifest {
@@ -63,7 +71,7 @@ export function transformManifest(manifest: Manifest, version: string, catalog: 
 		result.version = version;
 		result.repository = {
 			...(typeof result.repository === "object" ? result.repository : { type: "git" }),
-			url: "git+https://github.com/cagedbird043/oh-my-pi-zen.git",
+			url: "git+https://github.com/RicardoLUrain/oh-my-pi-zen.git",
 		};
 	}
 	if (result.omp) delete result.omp.rename;
@@ -72,8 +80,8 @@ export function transformManifest(manifest: Manifest, version: string, catalog: 
 		if (!dependencies) continue;
 		for (const [name, range] of Object.entries(dependencies)) {
 			if (
-				result.name === "@oh-my-pi-zen/pi-natives" &&
-				name.startsWith("@oh-my-pi-zen/pi-natives-") &&
+				result.name === "@ricardolurain/pi-natives" &&
+				name.startsWith("@ricardolurain/pi-natives-") &&
 				!releaseNames.has(name)
 			) {
 				delete dependencies[name];
@@ -83,7 +91,7 @@ export function transformManifest(manifest: Manifest, version: string, catalog: 
 				const resolved = catalog[name];
 				if (!resolved) throw new Error(`Missing catalog dependency ${name}`);
 				dependencies[name] = resolved;
-			} else if (name.startsWith("@oh-my-pi-zen/") && !result.private) {
+			} else if (name.startsWith("@ricardolurain/") && !result.private) {
 				throw new Error(`Unapproved internal dependency ${name} in ${result.name}`);
 			}
 		}
