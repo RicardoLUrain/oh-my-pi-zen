@@ -110,7 +110,7 @@ describe("getLatestRelease on the public registry", () => {
 	it("follows omp.rename to the new package and resolves version, dist, and names from its manifest", async () => {
 		const requests = stubRegistry({
 			"@new/omp": { version: "999.1.0", omp: { dist: "npm" } },
-			"@oh-my-pi-zen/pi-coding-agent": {
+			"@ricardolurain/pi-coding-agent": {
 				version: "999.0.0",
 				omp: { dist: "binary", rename: { package: "@new/omp", natives: "@new/natives" } },
 			},
@@ -124,22 +124,22 @@ describe("getLatestRelease on the public registry", () => {
 			packages: { pkg: "@new/omp", natives: "@new/natives" },
 		});
 		expect(urlsOf(requests)).toEqual([
-			"https://registry.npmjs.org/@oh-my-pi-zen%2fpi-coding-agent/latest",
+			"https://registry.npmjs.org/@ricardolurain%2fpi-coding-agent/latest",
 			"https://registry.npmjs.org/@new%2fomp/latest",
 		]);
 	});
 
 	it("fetches the canary dist-tag when checking the canary channel", async () => {
-		const requests = stubRegistry({ "@oh-my-pi-zen/pi-coding-agent": { version: "999.0.0-canary.1" } });
+		const requests = stubRegistry({ "@ricardolurain/pi-coding-agent": { version: "999.0.0-canary.1" } });
 		await getLatestRelease({ channel: "canary", registries: npmjs });
-		expect(urlsOf(requests)).toEqual(["https://registry.npmjs.org/@oh-my-pi-zen%2fpi-coding-agent/canary"]);
+		expect(urlsOf(requests)).toEqual(["https://registry.npmjs.org/@ricardolurain%2fpi-coding-agent/canary"]);
 	});
 
 	it("ignores a rename pointer that cycles back to an already-visited package", async () => {
 		const requests = stubRegistry({
-			"@oh-my-pi-zen/pi-coding-agent": {
+			"@ricardolurain/pi-coding-agent": {
 				version: "999.0.0",
-				omp: { rename: { package: "@oh-my-pi-zen/pi-coding-agent" } },
+				omp: { rename: { package: "@ricardolurain/pi-coding-agent" } },
 			},
 		});
 
@@ -148,14 +148,14 @@ describe("getLatestRelease on the public registry", () => {
 		expect(requests).toHaveLength(1);
 		expect(release).toMatchObject({
 			version: "999.0.0",
-			packages: { pkg: "@oh-my-pi-zen/pi-coding-agent", natives: "@oh-my-pi-zen/pi-natives" },
+			packages: { pkg: "@ricardolurain/pi-coding-agent", natives: "@ricardolurain/pi-natives" },
 		});
 	});
 
 	it("translates Bun's UnsupportedProxyProtocol fetch failure into an actionable CLI message", async () => {
 		stubFetch(() => {
 			throw new Error(
-				'UnsupportedProxyProtocol fetching "https://registry.npmjs.org/@oh-my-pi-zen/pi-coding-agent/latest". ' +
+				'UnsupportedProxyProtocol fetching "https://registry.npmjs.org/@ricardolurain/pi-coding-agent/latest". ' +
 					"For more information, pass `verbose: true` in the second argument to fetch()",
 			);
 		});
@@ -175,8 +175,8 @@ describe("getLatestRelease on the public registry", () => {
 
 describe("getLatestRelease configured registry", () => {
 	const FEED = "https://npm.corp.example/api/npm/feed/";
-	const SHORTCUT = `${FEED}@oh-my-pi-zen%2fpi-coding-agent/latest`;
-	const PACKUMENT = `${FEED}@oh-my-pi-zen%2fpi-coding-agent`;
+	const SHORTCUT = `${FEED}@ricardolurain%2fpi-coding-agent/latest`;
+	const PACKUMENT = `${FEED}@ricardolurain%2fpi-coding-agent`;
 	const feed = () => ({ url: FEED, source: "/home/u/.npmrc", authorization: "Bearer s3cret" });
 	const packument = (version: string) => ({
 		"dist-tags": { latest: version },
