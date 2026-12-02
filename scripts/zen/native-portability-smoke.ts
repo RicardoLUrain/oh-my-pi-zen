@@ -64,21 +64,21 @@ async function inside(root: string): Promise<void> {
 	const plan = (await Bun.file(path.join(root, "release-plan.json")).json()) as ReleasePlan;
 	const install = "/tmp/zen-native-smoke";
 	const modules = path.join(install, "node_modules");
-	const scope = path.join(modules, "@oh-my-pi-zen");
+	const scope = path.join(modules, "@ricardolurain");
 	await fs.mkdir(scope, { recursive: true });
 	const selected = new Set(["pi-natives", "pi-natives-linux-x64", "pi-coding-agent"]);
 	// Preserve the stage's already-installed third-party dependencies without
 	// installing anything or consulting the registry in the isolated runtime.
 	for (const entry of await fs.readdir(path.join(root, "node_modules"))) {
-		if (entry === "@oh-my-pi-zen") continue;
+		if (entry === "@ricardolurain") continue;
 		await fs.symlink(path.join(root, "node_modules", entry), path.join(modules, entry));
 	}
-	for (const entry of await fs.readdir(path.join(root, "node_modules/@oh-my-pi-zen"))) {
+	for (const entry of await fs.readdir(path.join(root, "node_modules/@ricardolurain"))) {
 		if (!selected.has(entry))
-			await fs.symlink(path.join(root, "node_modules/@oh-my-pi-zen", entry), path.join(scope, entry));
+			await fs.symlink(path.join(root, "node_modules/@ricardolurain", entry), path.join(scope, entry));
 	}
 	for (const name of selected) {
-		const pkg = plan.packages.find(pkg => pkg.name === `@oh-my-pi-zen/${name}`);
+		const pkg = plan.packages.find(pkg => pkg.name === `@ricardolurain/${name}`);
 		assert.ok(pkg?.tarball, `Missing packed ${name}`);
 		assert.equal(pkg.version, plan.version);
 		const destination = path.join(scope, name);
