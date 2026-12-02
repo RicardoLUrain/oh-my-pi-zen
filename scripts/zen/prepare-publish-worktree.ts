@@ -93,7 +93,7 @@ async function buildStage(version: string): Promise<void> {
 			throw new Error(`Unexpected package ${entry.name}@${manifest.version}`);
 		for (const field of dependencyFields)
 			for (const [name, range] of Object.entries(manifest[field] ?? {})) {
-				if (name.startsWith("@oh-my-pi/") || (name.startsWith("@oh-my-pi-zen/") && range !== version))
+				if (name.startsWith("@oh-my-pi/") || (name.startsWith("@ricardolurain/") && range !== version))
 					throw new Error(`Unresolved ${name}@${range} in ${entry.name}`);
 			}
 		manifests.set(entry.name, manifest);
@@ -114,10 +114,9 @@ async function buildStage(version: string): Promise<void> {
 async function prepare(): Promise<void> {
 	const version = argument("--version");
 	const output = argument("--output");
-	const addon = argument("--linux-addon");
-	if (!version || !output || !addon)
+	if (!version || !output)
 		throw new Error(
-			"Usage: bun scripts/zen/prepare-publish-worktree.ts --version X.Y.Z-zen.N --output <new-directory> --linux-addon <pipewire-addon.node>",
+			"Usage: bun scripts/zen/prepare-publish-worktree.ts --version X.Y.Z-zen.N --output <new-directory>",
 		);
 	const upstream = (await Bun.file(path.join(repoRoot, "packages/natives/package.json")).json()).version as string;
 	if (zenVersion(upstream, version.split("-zen.")[1] ?? "") !== version)
@@ -163,26 +162,24 @@ async function prepare(): Promise<void> {
 	const zenChangelog = path.join(destination, "packages/coding-agent/ZEN_CHANGELOG.md");
 	await fs.unlink(zenChangelog);
 	await fs.copyFile(path.join(destination, "zen/CHANGELOG.md"), zenChangelog);
+	// Every leaf reuses the official addon of the same upstream release; no Rust is built here.
 	const stagedNative = path.join(destination, "packages/natives/native");
-	await fs.copyFile(path.resolve(addon), path.join(stagedNative, "pi_natives.linux-x64-modern.node"));
 	const download = await fs.mkdtemp(path.join(os.tmpdir(), "zen-official-addons-"));
 	try {
-		for (const tag of ["darwin-arm64", "linux-arm64"]) {
+		for (const tag of nativeTags) {
+			const filename = `pi_natives.${tag}.node`;
 			const packed =
 				await $`npm pack ${`@oh-my-pi/pi-natives-${tag}@${upstream}`} --ignore-scripts --json --pack-destination ${download}`.quiet();
-			await $`tar -xzf ${path.join(download, packedFilename(packed.text()))} -C ${download} ${`package/pi_natives.${tag}.node`}`;
-			await fs.copyFile(
-				path.join(download, `package/pi_natives.${tag}.node`),
-				path.join(stagedNative, `pi_natives.${tag}.node`),
-			);
+			await $`tar -xzf ${path.join(download, packedFilename(packed.text()))} -C ${download} ${`package/${filename}`}`;
+			await fs.copyFile(path.join(download, "package", filename), path.join(stagedNative, filename));
+			await fs.rm(path.join(download, "package"), { recursive: true, force: true });
 		}
 	} finally {
 		await fs.rm(download, { recursive: true, force: true });
 	}
 	await transformTree(destination, version);
 	for (const tag of nativeTags) {
-		const filename = tag === "linux-x64" ? "pi_natives.linux-x64-modern.node" : `pi_natives.${tag}.node`;
-		await $`bun scripts/stamp-native-version.ts ${path.join(stagedNative, filename)} --version ${version}`.cwd(
+		await $`bun scripts/stamp-native-version.ts ${path.join(stagedNative, `pi_natives.${tag}.node`)} --version ${version}`.cwd(
 			destination,
 		);
 	}
