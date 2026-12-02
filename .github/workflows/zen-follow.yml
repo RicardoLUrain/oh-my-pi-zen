@@ -55,7 +55,7 @@ jobs:
            run: |
               version="${NEXT#v}"
               ready=true
-              for tag in linux-x64 darwin-arm64 linux-arm64; do
+              for tag in linux-x64 linux-arm64 darwin-x64 darwin-arm64 win32-x64 win32-arm64; do
                  if ! npm view "@oh-my-pi/pi-natives-$tag@$version" version >/dev/null 2>&1; then
                     echo "@oh-my-pi/pi-natives-$tag@$version is not on npm yet"
                     ready=false
@@ -71,8 +71,8 @@ jobs:
               BASE: ${{ steps.select.outputs.base }}
               NEXT: ${{ steps.select.outputs.next }}
            run: |
-              git config user.name cagedbird043
-              git config user.email cagedbird043@gmail.com
+              git config user.name RicardoLUrain
+              git config user.email 222595203+RicardoLUrain@users.noreply.github.com
               echo "old=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
               scripts/zen/rebase-onto.sh "$BASE" "$NEXT" zen/main
               echo "new=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
@@ -95,9 +95,9 @@ jobs:
               NEXT: ${{ steps.select.outputs.next }}
            run: |
               tmp="$(mktemp -d)"
-              tarball="$(npm pack "@oh-my-pi/pi-natives-linux-x64@${NEXT#v}" --ignore-scripts --pack-destination "$tmp" | tail -n1)"
-              tar -xzf "$tmp/$tarball" -C "$tmp" package/pi_natives.linux-x64-modern.node
-              cp "$tmp/package/pi_natives.linux-x64-modern.node" packages/natives/native/
+              tarball="$(npm pack "@oh-my-pi/pi-natives-linux-x64@${NEXT#v}" --ignore-scripts --json --pack-destination "$tmp" | jq -r '.[0].filename')"
+              tar -xzf "$tmp/$tarball" -C "$tmp" package/pi_natives.linux-x64.node
+              cp "$tmp/package/pi_natives.linux-x64.node" packages/natives/native/
 
          - name: Check
            if: steps.ready.outputs.ready == 'true'
