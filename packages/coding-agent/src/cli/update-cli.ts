@@ -53,7 +53,7 @@ import {
 
 import { cfgUpdateChannel } from "../modes/settings";
 import { currentTheme } from "@oh-my-pi/pi-tui/theme/runtime";
-import { ZEN_NATIVE_TAGS, ZEN_RELEASE_DIST, ZEN_NATIVES_PACKAGE, ZEN_PACKAGE, zenUpdateTarget } from "./zen-update";
+import { ZEN_RELEASE_DIST, ZEN_NATIVES_PACKAGE, ZEN_PACKAGE, zenUpdateTarget } from "./zen-update";
 
 export { isSourceCheckout };
 
@@ -78,7 +78,14 @@ const NATIVES_PACKAGE = ZEN_NATIVES_PACKAGE;
  * `packages/natives/scripts/gen-npm-packages.ts`; kept here as the local
  * source of truth so the update path stays free of cross-package imports.
  */
-const SUPPORTED_NATIVE_TAGS: ReadonlySet<string> = ZEN_NATIVE_TAGS;
+const SUPPORTED_NATIVE_TAGS: ReadonlySet<string> = new Set([
+	"linux-x64",
+	"linux-arm64",
+	"darwin-x64",
+	"darwin-arm64",
+	"win32-x64",
+	"win32-arm64",
+]);
 
 function currentNativeTag(): string {
 	return `${process.platform}-${process.arch}`;
