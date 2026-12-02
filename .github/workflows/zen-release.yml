@@ -1,5 +1,6 @@
 # Publish-time staging keeps the upstream workspace identity unchanged.
-# Addons are cached by Rust inputs and restamped with the selected zen version.
+# Every native leaf repackages the official addon of the same upstream release,
+# restamped with the zen version; nothing here compiles Rust.
 name: zen-release
 
 on:
@@ -17,9 +18,6 @@ concurrency:
 permissions:
    contents: write
    id-token: write
-
-env:
-   ADDON: packages/natives/native/pi_natives.linux-x64-modern.node
 
 jobs:
    release:
@@ -52,29 +50,15 @@ jobs:
               restore-keys: bun-${{ runner.os }}-
          - run: bun install --frozen-lockfile
 
-         - name: Restore linux addon
-           id: addon
-           uses: actions/cache@v4
-           with:
-              path: ${{ env.ADDON }}
-              key: zen-addon-linux-x64-modern-pipewire-v1-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'crates/**') }}
-
-         - name: Install native build deps
-           if: steps.addon.outputs.cache-hit != 'true'
-           run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libpipewire-0.3-dev libclang-dev pkg-config cmake
-
-         - name: Cache cargo dependencies
-           if: steps.addon.outputs.cache-hit != 'true'
-           uses: Swatinem/rust-cache@v2
-           with:
-              shared-key: natives-linux-x64
-
-         - name: Build linux addon
-           if: steps.addon.outputs.cache-hit != 'true'
+         # The tests load pi-natives; the official same-version addon avoids a Rust build.
+         - name: Fetch official linux-x64 addon for tests
            env:
-              OMP_NATIVE_FEATURES: wayland-pipewire
-              OMP_NATIVE_CARGO_PROFILE: ci
-           run: bun --cwd=packages/natives run build
+              UPSTREAM_VERSION: ${{ steps.meta.outputs.upstream_version }}
+           run: |
+              tmp="$(mktemp -d)"
+              tarball="$(npm pack "@oh-my-pi/pi-natives-linux-x64@$UPSTREAM_VERSION" --ignore-scripts --json --pack-destination "$tmp" | jq -r '.[0].filename')"
+              tar -xzf "$tmp/$tarball" -C "$tmp" package/pi_natives.linux-x64.node
+              cp "$tmp/package/pi_natives.linux-x64.node" packages/natives/native/
 
          - name: Zen tests
            run: bun scripts/zen/run-tests.ts
@@ -82,11 +66,8 @@ jobs:
          - name: Stage and pack all zen packages
            env:
               ZEN_VERSION: ${{ steps.meta.outputs.version }}
-           run: >-
-              bun scripts/zen/prepare-publish-worktree.ts
-              --version "$ZEN_VERSION"
-              --output "$RUNNER_TEMP/zen-publish"
-              --linux-addon "$ADDON"
+           run: bun scripts/zen/prepare-publish-worktree.ts --version "$ZEN_VERSION" --output "$RUNNER_TEMP/zen-publish"
+
          # Exercise the packed native leaf and CLI without PipeWire/SPA or a desktop.
          - name: Linux no-PipeWire compatibility smoke
            run: bun scripts/zen/native-portability-smoke.ts "$RUNNER_TEMP/zen-publish"

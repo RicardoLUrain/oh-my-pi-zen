@@ -108,7 +108,7 @@ describe("legacy pi SettingsManager shim (issue #10397)", () => {
 
 	it("shares the initialized host settings through Zen and historical scopes", async () => {
 		const singleton = await Settings.init({ cwd: projectDir, agentDir });
-		for (const scope of ["@oh-my-pi-zen", "@oh-my-pi", "@mariozechner", "@earendil-works"]) {
+		for (const scope of ["@ricardolurain", "@oh-my-pi", "@mariozechner", "@earendil-works"]) {
 			const entry = path.join(projectDir, `${scope.slice(1)}.ts`);
 			await Bun.write(
 				entry,
