@@ -150,7 +150,7 @@ export interface NativeAddonStatus {
 	version: string | null;
 	/** `package.json#version` of the loader that loaded it. */
 	packageVersion: string;
-	/** True when the addon carries a different release than this package. */
+	/** True when the addon does not match this package's expected native release. */
 	stale: boolean;
 }
 

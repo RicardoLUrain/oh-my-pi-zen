@@ -6,10 +6,10 @@ import { packedFilename, publishOrder, rewriteZenText, transformManifest, zenVer
 
 describe("publish-time identity boundary", () => {
 	test("rewrites import subpaths and native template lookups without rewriting the zen scope twice", () => {
-		const input = `import x from "@oh-my-pi/pi-ai/models"; const leaf = \`@oh-my-pi/pi-natives-\${tag}\`; const update = "@oh-my-pi-zen/pi-coding-agent";`;
+		const input = `import x from "@oh-my-pi/pi-ai/models"; const leaf = \`@oh-my-pi/pi-natives-\${tag}\`; const update = "@ricardolurain/pi-coding-agent";`;
 		const output = rewriteZenText(input);
 		expect(output).toBe(
-			`import x from "@oh-my-pi-zen/pi-ai/models"; const leaf = \`@oh-my-pi-zen/pi-natives-\${tag}\`; const update = "@oh-my-pi-zen/pi-coding-agent";`,
+			`import x from "@ricardolurain/pi-ai/models"; const leaf = \`@ricardolurain/pi-natives-\${tag}\`; const update = "@ricardolurain/pi-coding-agent";`,
 		);
 		expect(rewriteZenText(output)).toBe(output);
 	});
@@ -31,15 +31,15 @@ describe("publish-time identity boundary", () => {
 			// Link the real workspace dependencies so a mock cannot hide a split host runtime.
 			const links = [
 				[path.join(repoRoot, "packages/coding-agent/src/discovery"), path.join(stagedSourceRoot, "discovery")],
-				[path.join(repoRoot, "packages/utils"), path.join(hostRoot, "node_modules/@oh-my-pi-zen/pi-utils")],
-				[path.join(repoRoot, "packages/ai"), path.join(hostRoot, "node_modules/@oh-my-pi-zen/pi-ai")],
+				[path.join(repoRoot, "packages/utils"), path.join(hostRoot, "node_modules/@ricardolurain/pi-utils")],
+				[path.join(repoRoot, "packages/ai"), path.join(hostRoot, "node_modules/@ricardolurain/pi-ai")],
 				[path.join(repoRoot, "node_modules/@babel/parser"), path.join(hostRoot, "node_modules/@babel/parser")],
 			];
 			for (const [target, link] of links) {
 				await fs.mkdir(path.dirname(link!), { recursive: true });
 				await fs.symlink(target!, link!, process.platform === "win32" ? "junction" : "dir");
 			}
-			const scopes = ["@oh-my-pi-zen", "@oh-my-pi", "@mariozechner", "@earendil-works"];
+			const scopes = ["@ricardolurain", "@oh-my-pi", "@mariozechner", "@earendil-works"];
 			const entries: string[] = [];
 			for (const [index, scope] of scopes.entries()) {
 				const plugin = path.join(root, `plugin-${index}`);
@@ -99,7 +99,7 @@ describe("publish-time identity boundary", () => {
 		}
 	}, 30_000);
 
-	test("pins all internal dependency protocols and strips unsupported native platforms", () => {
+	test("pins all internal dependency protocols and strips native platforms without an official addon", () => {
 		const manifest: Manifest = {
 			name: "@oh-my-pi/pi-natives",
 			version: "18.13.3",
@@ -107,32 +107,30 @@ describe("publish-time identity boundary", () => {
 			repository: { type: "git", url: "git+https://github.com/can1357/oh-my-pi.git", directory: "packages/natives" },
 			dependencies: { "@oh-my-pi/pi-utils": "catalog:", react: "catalog:" },
 			devDependencies: { "@oh-my-pi/pi-ai": "workspace:*" },
-			peerDependencies: { "@oh-my-pi-zen/pi-wire": ">=18.0.0" },
+			peerDependencies: { "@ricardolurain/pi-wire": ">=18.0.0" },
 			optionalDependencies: {
 				"@oh-my-pi/pi-natives-linux-x64": "^18.13.3",
 				"@oh-my-pi/pi-natives-darwin-arm64": "18.13.3",
-				"@oh-my-pi/pi-natives-linux-arm64": "18.13.3",
-				"@oh-my-pi/pi-natives-darwin-x64": "18.13.3",
 				"@oh-my-pi/pi-natives-win32-x64": "18.13.3",
-				"@oh-my-pi/pi-natives-win32-arm64": "18.13.3",
+				"@oh-my-pi/pi-natives-android-arm64": "18.13.3",
 			},
 		};
 		const result = transformManifest(manifest, "18.13.3-zen.1", { react: "19.2.7" });
-		expect(result.name).toBe("@oh-my-pi-zen/pi-natives");
+		expect(result.name).toBe("@ricardolurain/pi-natives");
 		expect(result.version).toBe("18.13.3-zen.1");
 		expect(result.omp?.rename).toBeUndefined();
 		expect(result.repository).toEqual({
 			type: "git",
-			url: "git+https://github.com/cagedbird043/oh-my-pi-zen.git",
+			url: "git+https://github.com/RicardoLUrain/oh-my-pi-zen.git",
 			directory: "packages/natives",
 		});
-		expect(result.dependencies).toEqual({ "@oh-my-pi-zen/pi-utils": "18.13.3-zen.1", react: "19.2.7" });
-		expect(result.devDependencies).toEqual({ "@oh-my-pi-zen/pi-ai": "18.13.3-zen.1" });
-		expect(result.peerDependencies).toEqual({ "@oh-my-pi-zen/pi-wire": "18.13.3-zen.1" });
+		expect(result.dependencies).toEqual({ "@ricardolurain/pi-utils": "18.13.3-zen.1", react: "19.2.7" });
+		expect(result.devDependencies).toEqual({ "@ricardolurain/pi-ai": "18.13.3-zen.1" });
+		expect(result.peerDependencies).toEqual({ "@ricardolurain/pi-wire": "18.13.3-zen.1" });
 		expect(result.optionalDependencies).toEqual({
-			"@oh-my-pi-zen/pi-natives-linux-x64": "18.13.3-zen.1",
-			"@oh-my-pi-zen/pi-natives-darwin-arm64": "18.13.3-zen.1",
-			"@oh-my-pi-zen/pi-natives-linux-arm64": "18.13.3-zen.1",
+			"@ricardolurain/pi-natives-linux-x64": "18.13.3-zen.1",
+			"@ricardolurain/pi-natives-darwin-arm64": "18.13.3-zen.1",
+			"@ricardolurain/pi-natives-win32-x64": "18.13.3-zen.1",
 		});
 		expect(() =>
 			transformManifest(
@@ -155,18 +153,18 @@ test("selects first, incremented and explicit zen release numbers", () => {
 test("publishes native leaves before dependents and coding-agent last", () => {
 	const leaf: Manifest = { name: "leaf", version: "1" };
 	const core: Manifest = { name: "core", version: "1", optionalDependencies: { leaf: "1" } };
-	const cli: Manifest = { name: "@oh-my-pi-zen/pi-coding-agent", version: "1", dependencies: { core: "1" } };
+	const cli: Manifest = { name: "@ricardolurain/pi-coding-agent", version: "1", dependencies: { core: "1" } };
 	const independent: Manifest = { name: "independent", version: "1" };
 	const manifests = new Map([cli, core, leaf, independent].map(manifest => [manifest.name, manifest]));
 	const ordered = publishOrder(
 		[...manifests.values()].map(manifest => ({ name: manifest.name, version: "1", dir: manifest.name })),
 		manifests,
 	);
-	expect(ordered.map(pkg => pkg.name)).toEqual(["leaf", "core", "independent", "@oh-my-pi-zen/pi-coding-agent"]);
+	expect(ordered.map(pkg => pkg.name)).toEqual(["leaf", "core", "independent", "@ricardolurain/pi-coding-agent"]);
 });
 
 test("reads npm 11 and npm 12 pack output", () => {
 	expect(packedFilename('[{"filename":"zen.tgz"}]')).toBe("zen.tgz");
-	expect(packedFilename('{"@oh-my-pi-zen/pi-ai":{"filename":"zen.tgz"}}')).toBe("zen.tgz");
+	expect(packedFilename('{"@ricardolurain/pi-ai":{"filename":"zen.tgz"}}')).toBe("zen.tgz");
 	expect(() => packedFilename("{}")).toThrow("Expected one npm pack result");
 });
