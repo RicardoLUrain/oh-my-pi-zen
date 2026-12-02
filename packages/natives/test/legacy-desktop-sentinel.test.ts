@@ -53,6 +53,18 @@ describe("legacy native addon loading", () => {
 });
 
 describe("loaded addon release validation", () => {
+	it("matches Zen packages to the exact upstream build, distinguishing restart from reinstall", async () => {
+		const zen = "19.8.15-zen.2";
+		const previous = reporting("19.8.14");
+		expect(await validate(zen, reporting("19.8.15"), stamped("19.8.15"))).toBeUndefined();
+		expect(await validate(zen, previous, stamped("19.8.15"))).toContain("restart omp");
+		expect(await validate(zen, previous, stamped("19.8.150"))).toContain("reinstall to re-sync");
+		expect(await validate(zen, legacy, "unstamped")).toContain("reinstall to re-sync");
+		expect(await validate("19.8.15-rc.1", reporting("19.8.15"), stamped("19.8.15"))).toContain(
+			"reinstall to re-sync",
+		);
+	});
+
 	it("accepts bindings that report the expected version, and anything in workspace dev", () => {
 		const unused =
 			"/home/u/.bun/install/global/node_modules/@oh-my-pi/pi-natives-linux-x64/pi_natives.linux-x64.node";
