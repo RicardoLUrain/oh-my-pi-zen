@@ -1,15 +1,12 @@
 /**
  * zen fork update policy: `omp update` and the startup update banner follow the
- * npm `latest` dist-tag of `@oh-my-pi-zen/pi-coding-agent` and always install
- * through `bun install -g`. Names are literal `@oh-my-pi-zen/...` strings; the
+ * npm `latest` dist-tag of `@ricardolurain/pi-coding-agent` and always install
+ * through `bun install -g`. Names are literal `@ricardolurain/...` strings; the
  * publish-time rename only rewrites `@oh-my-pi/` and leaves these alone.
  */
 
-export const ZEN_PACKAGE = "@oh-my-pi-zen/pi-coding-agent";
-export const ZEN_NATIVES_PACKAGE = "@oh-my-pi-zen/pi-natives";
-
-/** Platforms the zen release publishes `@oh-my-pi-zen/pi-natives-<tag>` leaves for. */
-export const ZEN_NATIVE_TAGS: ReadonlySet<string> = new Set(["linux-x64", "darwin-arm64", "linux-arm64"]);
+export const ZEN_PACKAGE = "@ricardolurain/pi-coding-agent";
+export const ZEN_NATIVES_PACKAGE = "@ricardolurain/pi-natives";
 
 /** zen releases are always npm-installable; never switch to the upstream binary channel. */
 export const ZEN_RELEASE_DIST = "npm";
