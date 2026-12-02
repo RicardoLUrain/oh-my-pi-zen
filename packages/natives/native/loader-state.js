@@ -587,6 +587,12 @@ function isCompatiblePreSentinelNativeAddon(bindings, diskHasExpectedStamp) {
 	);
 }
 
+// Zen packages keep the upstream addon byte-for-byte, including its signature and release stamp.
+// Only the expected stamp changes; npm dependency resolution and cache paths use the full package version.
+function expectedAddonVersion(packageVersion) {
+	return packageVersion.replace(/^(\d+\.\d+\.\d+)-zen\.[1-9]\d*$/, "$1");
+}
+
 export function validateLoadedBindings(ctx, bindings, candidate) {
 	// In workspace dev (running out of `packages/natives/native/` rather than a
 	// `node_modules` install or a compiled bundle) the local `.node` only gains
@@ -598,7 +604,8 @@ export function validateLoadedBindings(ctx, bindings, candidate) {
 	// reports the addon, both releases, and the rebuild command.
 	if (ctx.isWorkspaceLoad) return;
 	const residentVersion = bindingsReleaseVersion(bindings);
-	if (residentVersion === ctx.packageVersion) return;
+	const expectedVersion = expectedAddonVersion(ctx.packageVersion);
+	if (residentVersion === expectedVersion) return;
 
 	// The bindings report another release (or none). Distinguish two failure
 	// modes by what the file on disk carries:
@@ -615,12 +622,12 @@ export function validateLoadedBindings(ctx, bindings, candidate) {
 	// simply reload stale disk.
 	let diskHasExpectedStamp = false;
 	try {
-		diskHasExpectedStamp = containsVersionStamp(fs.readFileSync(candidate), ctx.packageVersion);
+		diskHasExpectedStamp = containsVersionStamp(fs.readFileSync(candidate), expectedVersion);
 	} catch {
 		// The successful require above normally guarantees readability. If the
 		// file disappears concurrently, retain the safe reinstall diagnosis.
 	}
-	if (isCompatiblePreSentinelNativeAddon(bindings, diskHasExpectedStamp)) return;
+	if (expectedVersion === ctx.packageVersion && isCompatiblePreSentinelNativeAddon(bindings, diskHasExpectedStamp)) return;
 	if (residentVersion && diskHasExpectedStamp) {
 		throw new Error(
 			`Loaded ${candidate}, which reports @oh-my-pi/pi-natives@${residentVersion}, but this loader is ` +
@@ -631,7 +638,7 @@ export function validateLoadedBindings(ctx, bindings, candidate) {
 	}
 	throw new Error(
 		`Loaded ${candidate} but it reports ${residentVersion ? `@oh-my-pi/pi-natives@${residentVersion}` : "no release version"}, ` +
-			`not the @${ctx.packageVersion} this loader expects. The .node file on disk is from a different ` +
+			`not the @${expectedVersion} this loader expects. The .node file on disk is from a different ` +
 			"release than this loader — reinstall to re-sync.",
 	);
 }
@@ -656,7 +663,7 @@ function describeLoadedAddon(bindings, candidate, ctx) {
 		path: candidate,
 		version,
 		packageVersion: ctx.packageVersion,
-		stale: version !== ctx.packageVersion,
+		stale: version !== expectedAddonVersion(ctx.packageVersion),
 	};
 }
 
@@ -881,7 +888,7 @@ export function initLoaderContext(overrides = {}) {
 
 	// Release validation compares `__piNativesBuildVersion()` — the version the
 	// build pipeline stamps into the addon after linking
-	// (`scripts/stamp-native-version.ts`) — with `package.json#version`, so a
+	// (`scripts/stamp-native-version.ts`) — with the expected upstream release, so a
 	// `.node` from a different release is rejected at load time instead of
 	// surfacing later as a silent `<sym> is not a function` crash from a
 	// Windows locked-file update.

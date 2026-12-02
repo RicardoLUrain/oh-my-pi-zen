@@ -30,7 +30,7 @@ describe("legacy-pi in-place module loading (issue #1674)", () => {
 			"index.ts": [
 				'import type { Missing } from "@omp-startup-missing/types";',
 				'export type * from "@omp-startup-missing/exports";',
-				'import type { HookAPI } from "@oh-my-pi-zen/pi-coding-agent/extensibility/hooks";',
+				'import type { HookAPI } from "@ricardolurain/pi-coding-agent/extensibility/hooks";',
 				'import "./side-effect.ts";',
 				'export { marker } from "./value.ts";',
 			].join("\n"),
