@@ -1,0 +1,54 @@
+# zen 补丁的测试清单：每行一个路径，# 开头为注释。新增 zen 补丁时在此追加。
+# zen-follow.yml 与 zen-release.yml 共用，由 scripts/zen/run-tests.ts 读取。
+# 发布、改名与更新
+scripts/zen/release.test.ts
+scripts/zen/follow.test.ts
+packages/coding-agent/test/cli/zen-update.test.ts
+packages/coding-agent/test/cli/update-cli.test.ts
+packages/coding-agent/test/update-cli.test.ts
+packages/coding-agent/test/zen-changelog.test.ts
+packages/coding-agent/test/export-html-template.test.ts
+packages/collab-web/test/export-viewer-build.test.ts
+packages/natives/test/npm-packages.test.ts
+packages/natives/test/loader-candidates.test.ts
+# 插件类型依赖与改名后的 scope
+packages/coding-agent/test/legacy-pi-ast-behavior.test.ts
+packages/coding-agent/test/legacy-pi-extension-cache.test.ts
+packages/coding-agent/test/extensibility/legacy-pi-inplace-load.test.ts
+packages/coding-agent/test/extensibility/legacy-pi-settings-manager.test.ts
+# 终端：流式按行定稿、/redraw、会话选择
+packages/tui/test/markdown/stream.test.ts
+packages/coding-agent/test/modes/components/assistant-message-streaming-fastpath.test.ts
+packages/coding-agent/test/interactive-click-focus.test.ts
+packages/coding-agent/test/session-focus-controller.test.ts
+packages/coding-agent/test/session/picker-title-index.test.ts
+packages/coding-agent/test/modes/controllers/session-selector-delete.test.ts
+packages/coding-agent/test/modes/components/session-selector-current.test.ts
+packages/coding-agent/test/modes/components/session-selector-complete.test.ts
+packages/coding-agent/test/ui/overlays/pickers/session-selector-preview.test.tsx
+# 会话模型预设
+packages/coding-agent/test/session-model-presets.test.ts
+# 中转站重试
+packages/ai/test/sub2api-errors.test.ts
+packages/ai/test/error-id.test.ts
+packages/coding-agent/test/turn-recovery-replay-unsafe.test.ts
+# task 空占位、archive 正文搜索
+packages/coding-agent/test/task/task-arguments.test.ts
+packages/coding-agent/test/archive-grep.test.ts
+# 网页搜索：AnySearch 与原生搜索流式请求
+packages/coding-agent/test/tools/web-search-anysearch.test.ts
+packages/ai/test/anysearch-login.test.ts
+packages/coding-agent/test/ui/tools/web-search.test.ts
+packages/coding-agent/test/web/search/openai.test.ts
+# 生图与图片上限
+packages/coding-agent/test/tools/image-gen.test.ts
+packages/ai/test/openai-images.test.ts
+packages/ai/test/auth-gateway-images.test.ts
+packages/catalog/test/image-generation-policy.test.ts
+packages/collab-web/test/tool-view.test.tsx
+packages/coding-agent/test/session/provider-image-budget.test.ts
+packages/coding-agent/test/agent-session-snapcompact-budget.test.ts
+packages/snapcompact/test/snapcompact.test.ts
+packages/catalog/test/request-size.test.ts
+# eval 文档按需读取
+packages/coding-agent/test/tools/eval-description.test.ts
