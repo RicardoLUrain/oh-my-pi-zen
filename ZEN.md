@@ -7,7 +7,7 @@
 
 ## 分支与跟进
 
-- `zen-follow.yml` 每小时检查下一个 upstream release tag：rebase、`check:ts`、zen 测试全部通过后用 `ZEN_DEPLOY_KEY` 强推 `zen/main` 并触发发布。任一步失败即自动停用该 workflow，需要人工处理后用 `gh workflow enable zen-follow.yml` 重新启用。
+- `zen-follow.yml` 每小时检查下一个 upstream release tag：rebase、`check:ts`、zen 测试全部通过后用 `ZEN_DEPLOY_KEY` 强推 `zen/main` 并触发发布。只涉及生成文件（`rules.json`、`models.json`）的冲突由 `scripts/zen/rebase-onto.sh` 按下面的规则自动重建，`models.json` 的 provider 取自该补丁改动的 `compat/rules/providers/*.kdl`；其它冲突，或 rebase 后 `rules.json` 与 KDL 不一致，都算失败。任一步失败即自动停用该 workflow，需要人工处理后用 `gh workflow enable zen-follow.yml` 重新启用。
 - 手动跟进（自动跟进失败后）：用户没有明确授权强推时，开工前先问一次，拿到授权后整个跟进流程（强推与发布）不再逐步确认。
 - `zen/main` 只建立在 upstream release tag 上。记录旧基底 tag 和 `zen/main` 的旧 SHA，从旧 SHA 创建临时候选分支，执行 `git rebase --onto <新tag> <旧tag>`。
 - 跟进前列出旧 tag 到 `zen/main` 的补丁清单，逐项确认保留、上游已覆盖或需要适配；验收前保留原 `zen/main` 不动。
