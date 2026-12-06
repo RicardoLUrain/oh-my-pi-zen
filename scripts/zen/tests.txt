@@ -52,3 +52,6 @@ packages/snapcompact/test/snapcompact.test.ts
 packages/catalog/test/request-size.test.ts
 # eval 文档按需读取
 packages/coding-agent/test/tools/eval-description.test.ts
+# 生成文件自动重建后的目录兼容性
+packages/catalog/test/compat-conformance.test.ts
+packages/catalog/test/compat-parity.test.ts

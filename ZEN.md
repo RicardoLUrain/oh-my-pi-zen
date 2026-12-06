@@ -7,9 +7,9 @@
 
 ## 分支与跟进
 
-- `zen-follow.yml` 每小时检查下一个 upstream release tag：rebase、`check:ts`、zen 测试全部通过后用 `ZEN_DEPLOY_KEY` 强推 `zen/main` 并触发发布。任一步失败即自动停用该 workflow，需要人工处理后用 `gh workflow enable zen-follow.yml` 重新启用。
+- `zen-follow.yml` 每小时检查下一个 upstream release tag：rebase、`check:ts`、zen 测试全部通过后用 `ZEN_DEPLOY_KEY` 强推 `zen/main` 并触发发布。只涉及生成文件（`rules.json`、`models.json`）的冲突由 `scripts/zen/rebase-onto.sh` 按下面的规则自动重建，`models.json` 的 provider 取自该补丁改动的 `compat/rules/providers/*.kdl`；其它冲突，或 rebase 后 `rules.json` 与 KDL 不一致，都算失败。任一步失败即自动停用该 workflow，需要人工处理后用 `gh workflow enable zen-follow.yml` 重新启用。
 - 手动跟进（自动跟进失败后）：用户没有明确授权强推时，开工前先问一次，拿到授权后整个跟进流程（强推与发布）不再逐步确认。
-- `zen/main` 只建立在 upstream release tag 上。记录旧基底 tag 和 `zen/main` 的旧 SHA，从旧 SHA 创建临时候选分支，执行 `git rebase --onto <新tag> <旧tag>`。
+- `zen/main` 只建立在 upstream release tag 上。记录旧基底 tag 和 `zen/main` 的旧 SHA，从旧 SHA 创建临时候选分支，执行 `git rebase --onto <新tag> <旧tag>`。旧基底 tag 取 `zen/main` 上 `packages/natives/package.json` 的版本（zen 不改这个文件），不要按 tag 的祖先关系推断：upstream 偶尔在发布后把 tag 挪到更晚的提交，挪动后它不再是 `zen/main` 的祖先，按祖先关系会误判成上一个版本。
 - 跟进前列出旧 tag 到 `zen/main` 的补丁清单，逐项确认保留、上游已覆盖或需要适配；验收前保留原 `zen/main` 不动。
 - 每个补丁的冲突解决与适配归入该主题提交；用 `git range-diff <旧tag>..<旧SHA> <新tag>..<候选分支>` 核验补丁栈。验收通过再以记录的旧 SHA 为显式 lease 推送：`git push --force-with-lease=zen/main:<旧SHA> origin HEAD:refs/heads/zen/main`。
 - 生成文件冲突先取上游一侧，再从合并后的源码重建：规则用 `bun run gen:compat`；模型目录用 `bun packages/catalog/scripts/generate-models.ts --provider <provider>`，只重建补丁涉及的 provider（`web`、`openai-codex`）。重建 `openai-codex` 时必须在无 Codex 登录的隔离环境运行（`HOME=$(mktemp -d) PI_CODING_AGENT_DIR=$HOME/agent`），否则目录会按本机账号的可用模型改写。
