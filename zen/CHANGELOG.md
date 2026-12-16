@@ -2,6 +2,27 @@
 
 ## [Unreleased]
 
+## [19.9.0-zen.1] - 2026-12-30
+
+### Changed
+
+- 生图和改图改用 eval 的 `media.image.gen` 和 `media.image.edit`。启用 eval 后可用 `help://eval/media.image` 查看用法。旧的 `generate_image.enabled` 和 `speechgen.enabled` 合并为 `media.enabled`，审批规则改用 `media`。
+  Generate and edit images in eval with `media.image.gen` and `media.image.edit`. See `help://eval/media.image`. Replace `generate_image.enabled` and `speechgen.enabled` with `media.enabled` and use `media` in approval rules.
+- 使用图片角色时，仍可一次生成 1–4 张图、选择透明背景、画幅和质量。结果列出实际尺寸、服务返回的质量和此前失败的模型。导出的会话也会显示生图参数。
+  Image-role requests still support batches of 1–4 images, transparent backgrounds, size presets and quality. Results report saved dimensions, provider-reported quality and earlier failures. Session exports show the image controls too.
+
+## [19.7.0-zen.2] - 2026-12-16
+
+### Changed
+
+- 未声明图片上限的服务恢复上游默认的 5 张上限，超过时丢掉最旧的图片。要不限张数，在 `~/.omp/agent/models.yml` 顶层写 `fallbackImageCountBudget: off`。
+  Hosts without a declared image limit return to upstream's default cap of five images, dropping the oldest beyond it. To send every image, set `fallbackImageCountBudget: off` at the top level of `~/.omp/agent/models.yml`.
+
+### Removed
+
+- 移除 Eval 的 `archive.grepContext()`：用 `archive.grep()` 找到命中，再用 `archive.transcript()` 查看前后的对话轮次。
+  Removed Eval `archive.grepContext()`: find matches with `archive.grep()`, then read the surrounding turns with `archive.transcript()`.
+
 ## [19.4.1-zen.1] - 2026-12-02
 
 ### Added
