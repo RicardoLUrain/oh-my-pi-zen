@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+## [19.7.0-zen.2] - 2026-12-16
+
+### Changed
+
+- 未声明图片上限的服务恢复上游默认的 5 张上限，超过时丢掉最旧的图片。要不限张数，在 `~/.omp/agent/models.yml` 顶层写 `fallbackImageCountBudget: off`。
+  Hosts without a declared image limit return to upstream's default cap of five images, dropping the oldest beyond it. To send every image, set `fallbackImageCountBudget: off` at the top level of `~/.omp/agent/models.yml`.
+
+### Removed
+
+- 移除 Eval 的 `archive.grepContext()`：用 `archive.grep()` 找到命中，再用 `archive.transcript()` 查看前后的对话轮次。
+  Removed Eval `archive.grepContext()`: find matches with `archive.grep()`, then read the surrounding turns with `archive.transcript()`.
+
 ## [19.4.1-zen.1] - 2026-12-02
 
 ### Added
