@@ -38,7 +38,10 @@ jobs:
               ref: zen/main
               fetch-depth: 0
               ssh-key: ${{ secrets.ZEN_DEPLOY_KEY }}
+         # Upstream CI runs on exactly the Bun in .bun-version; a newer Bun can break its tests.
          - uses: oven-sh/setup-bun@v2
+           with:
+              bun-version-file: .bun-version
 
          - name: Select next upstream tag
            id: select
@@ -100,7 +103,12 @@ jobs:
               scripts/zen/rebase-onto.sh "$BASE" "$NEXT" zen/main
               echo "new=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
-         # The rebase may have moved bun.lock to the new tag's dependencies.
+         # The rebase may have moved .bun-version and bun.lock: check and test on the new tag's Bun and dependencies.
+         - name: Install the new tag's Bun
+           if: steps.ready.outputs.ready == 'true'
+           uses: oven-sh/setup-bun@v2
+           with:
+              bun-version-file: .bun-version
          - name: Install rebased dependencies
            if: steps.ready.outputs.ready == 'true'
            run: bun install --frozen-lockfile
