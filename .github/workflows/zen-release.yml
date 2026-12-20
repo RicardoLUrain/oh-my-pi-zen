@@ -24,7 +24,16 @@ jobs:
       runs-on: ubuntu-24.04
       steps:
          - uses: actions/checkout@v4
+         # Upstream CI pins the Bun its tests pass on (ci.yml `bun-version`); a newer Bun can break them.
+         - name: Read upstream CI Bun version
+           id: bun
+           run: |
+              version="$(grep -m1 -oE 'bun-version: *[0-9]+\.[0-9]+\.[0-9]+' .github/workflows/ci.yml | grep -oE '[0-9.]+$' || true)"
+              [ -n "$version" ] || { echo "::error::.github/workflows/ci.yml pins no bun-version"; exit 1; }
+              echo "version=$version" >> "$GITHUB_OUTPUT"
          - uses: oven-sh/setup-bun@v2
+           with:
+              bun-version: ${{ steps.bun.outputs.version }}
          - uses: actions/setup-node@v4
            with:
               node-version: '24'

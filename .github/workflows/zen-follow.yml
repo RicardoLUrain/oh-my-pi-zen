@@ -38,7 +38,16 @@ jobs:
               ref: zen/main
               fetch-depth: 0
               ssh-key: ${{ secrets.ZEN_DEPLOY_KEY }}
+         # Upstream CI pins the Bun its tests pass on (ci.yml `bun-version`); a newer Bun can break them.
+         - name: Read upstream CI Bun version
+           id: bun
+           run: |
+              version="$(grep -m1 -oE 'bun-version: *[0-9]+\.[0-9]+\.[0-9]+' .github/workflows/ci.yml | grep -oE '[0-9.]+$' || true)"
+              [ -n "$version" ] || { echo "::error::.github/workflows/ci.yml pins no bun-version"; exit 1; }
+              echo "version=$version" >> "$GITHUB_OUTPUT"
          - uses: oven-sh/setup-bun@v2
+           with:
+              bun-version: ${{ steps.bun.outputs.version }}
 
          - name: Select next upstream tag
            id: select
