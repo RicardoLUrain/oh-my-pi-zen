@@ -22,9 +22,12 @@ jobs:
    release:
       runs-on: ubuntu-24.04
       steps:
-         - uses: actions/checkout@v4
+         - uses: actions/checkout@v7
+         # Upstream CI runs on exactly the Bun in .bun-version; a newer Bun can break its tests.
          - uses: oven-sh/setup-bun@v2
-         - uses: actions/setup-node@v4
+           with:
+              bun-version-file: .bun-version
+         - uses: actions/setup-node@v7
            with:
               node-version: '24'
          - name: Install OIDC-capable npm
@@ -42,7 +45,7 @@ jobs:
            run: bun scripts/zen/release-notes.ts "$ZEN_VERSION" > "$RUNNER_TEMP/zen-release-notes.md"
 
          - name: Restore bun store
-           uses: actions/cache@v4
+           uses: actions/cache@v6
            with:
               path: ~/.bun/install/cache
               key: bun-${{ runner.os }}-${{ hashFiles('**/bun.lock') }}
@@ -73,8 +76,19 @@ jobs:
 
          # These packages have trusted publishers for this workflow. Do not
          # configure a registry token: npm must validate those OIDC publishers.
-         - name: Publish to npm with OIDC
+         - name: Publish with OIDC and wait for npm to serve every package and latest tag
            run: bun scripts/zen/ci-release-publish.ts "$RUNNER_TEMP/zen-publish"
+
+         - name: Install the public latest and start omp
+           env:
+              ZEN_VERSION: ${{ steps.meta.outputs.version }}
+           run: |
+              consumer="$(mktemp -d)"
+              cd "$consumer"
+              npm install --registry=https://registry.npmjs.org --prefer-online --no-audit --no-fund --ignore-scripts @ricardolurain/pi-coding-agent@latest
+              actual="$(HOME="$consumer" PI_CODING_AGENT_DIR="$consumer/agent" ./node_modules/.bin/omp --version)"
+              echo "Installed $actual"
+              test "$actual" = "omp/$ZEN_VERSION"
 
          - name: Create zen GitHub Release
            env:
