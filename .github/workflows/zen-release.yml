@@ -24,7 +24,10 @@ jobs:
       runs-on: ubuntu-24.04
       steps:
          - uses: actions/checkout@v4
+         # Upstream CI runs on exactly the Bun in .bun-version; a newer Bun can break its tests.
          - uses: oven-sh/setup-bun@v2
+           with:
+              bun-version-file: .bun-version
          - uses: actions/setup-node@v4
            with:
               node-version: '24'
